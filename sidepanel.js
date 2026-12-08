@@ -127,6 +127,7 @@ let propertyFilter = null;
 let suggestionSource;
 let suggestedNames;
 let hidePropertyTooltip;
+let refreshJsonScrollbars;
 
 const JSON_CLASSES = {
   int: 'json-int', float: 'json-float', boolean: 'json-boolean',
@@ -171,6 +172,7 @@ function applyFilter() {
   }
   if (eventSuggestionsRequested) updateEventSuggestions();
   if (!propertyForm.hidden) updatePropertySuggestions();
+  refreshJsonScrollbars?.();
 }
 
 function highlightEventOption(index) {
@@ -818,10 +820,9 @@ function createPinButton(msgId, isPinned) {
   return btn;
 }
 
-function createPropertiesTable(entries, filtered) {
+function createPropertiesTable(entries) {
   const table = document.createElement('table');
   table.className = 'json-table';
-  if (filtered) table.classList.add('filtered-properties-table');
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
   ['Key', 'Value'].forEach(t => {
@@ -836,8 +837,13 @@ function createPropertiesTable(entries, filtered) {
     const row = document.createElement('tr');
     row.rsPropertyValue = v;
     const kc = document.createElement('td');
-    kc.textContent = k;
+    const keyText = document.createElement('span');
+    keyText.className = 'property-key-text';
+    keyText.textContent = k;
+    kc.appendChild(keyText);
     const vc = document.createElement('td');
+    vc.className = 'property-value-cell';
+    vc.tabIndex = 0;
     vc.appendChild(renderValueSpan(v, false));
     addPropertyCopy(kc, k, v);
     row.append(kc, vc);
@@ -931,10 +937,6 @@ function createItemElement(key, data, isSent, isPinned) {
   valueContainer.setAttribute('role', 'region');
   valueContainer.setAttribute('aria-label', 'Event details');
   valueContainer.inert = true;
-  const layout = document.createElement('div');
-  layout.className = 'value-layout';
-  const content = document.createElement('div');
-  content.className = 'value-content';
 
   const detailsToggle = document.createElement('button');
   detailsToggle.type = 'button';
@@ -944,9 +946,7 @@ function createItemElement(key, data, isSent, isPinned) {
   propertiesDiv.className = 'properties-value';
   const insideValueContainer = document.createElement('div');
   insideValueContainer.className = 'inside-value-container';
-  content.append(detailsToggle, propertiesDiv, insideValueContainer);
-  layout.append(content);
-  valueContainer.append(layout);
+  valueContainer.append(detailsToggle, propertiesDiv, insideValueContainer);
 
   let appliedFilter = null;
   let matchedRows = null;
@@ -967,23 +967,25 @@ function createItemElement(key, data, isSent, isPinned) {
       const rows = projection ?? (properties && typeof properties === 'object' ? Object.entries(properties) : null);
       if (propertiesDiv.childElementCount) hidePropertyTooltip?.(propertiesDiv);
       propertiesDiv.replaceChildren();
-      if (rows?.length) propertiesDiv.appendChild(createPropertiesTable(rows, projection !== null));
+      if (rows?.length) propertiesDiv.appendChild(createPropertiesTable(rows));
       renderedRows = projection;
     }
 
     if (!insideValueContainer.hidden && !jsonReady) {
-      const copyControls = document.createElement('div');
-      copyControls.className = 'json-copy-controls';
-      copyControls.append(createCopyButton(data.parsedValue ?? data.value ?? {}));
+      const viewport = document.createElement('div');
+      viewport.className = 'json-viewport';
       const valueDiv = document.createElement('pre');
       valueDiv.className = 'value';
       try {
         if (data.parsedValue) valueDiv.appendChild(prettyPrintJson(data.parsedValue));
         else valueDiv.textContent = data.value || 'No value available';
       } catch { valueDiv.textContent = data.value || 'Error displaying value'; }
-      insideValueContainer.append(copyControls, valueDiv);
+      viewport.append(valueDiv);
+      insideValueContainer.append(createCopyButton(data.parsedValue ?? data.value ?? {}), viewport);
+      attachJsonScrollbar(insideValueContainer, viewport);
       jsonReady = true;
     }
+    refreshJsonScrollbars?.();
   }
 
   detailsToggle.addEventListener('click', () => {
@@ -1058,6 +1060,7 @@ function addPropertyCopy(cell, key, value) {
 // ── Initialization ────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', function() {
   hidePropertyTooltip = bindPropertyTooltip(itemList, document.getElementById('property-tooltip'));
+  refreshJsonScrollbars = watchJsonScrollbars(itemList);
   getCurrentTabId((tabId) => {
     if (!tabId) { rsWarn('[RS Panel] No valid tab ID'); return; }
 
