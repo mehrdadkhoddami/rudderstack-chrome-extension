@@ -21,9 +21,15 @@
 
     <!--<div class="live-dot" title="Monitoring active"></div>-->
     <div class="filter-container">
-      <input type="text" id="filter-input" placeholder="Filter events…" autocomplete="off" spellcheck="false">
-      <button class="clear-btn" id="clear-btn" title="Clear filter">×</button>
+      <input type="text" id="filter-input" role="combobox" aria-label="Search events" aria-autocomplete="list" aria-controls="event-suggestions" aria-expanded="false" placeholder="Filter events…" autocomplete="off" spellcheck="false">
+      <button type="button" class="clear-btn" id="clear-btn" aria-label="Clear search">×</button>
+      <div class="event-suggestions" id="event-suggestions" role="listbox" aria-label="Event names" hidden></div>
     </div>
+
+    <button type="button" class="settings-btn advanced-filter-btn" id="property-filter-toggle" aria-label="Advanced filter" aria-expanded="false" aria-controls="property-filter-form" title="Advanced filter">
+      <span class="advanced-filter-icon" aria-hidden="true"></span>
+      <span class="advanced-filter-label">Advanced</span>
+    </button>
 
     <div class="header-right">
       <button id="clearButton" class="clear-button" title="Clear all events">
@@ -38,17 +44,47 @@
     </div>
   </div>
 
+  <div class="property-filters">
+    <form class="property-filter-form" id="property-filter-form" aria-label="Advanced filter" hidden>
+      <label class="property-filter-key-field">Property
+        <input id="property-filter-key" type="text" list="property-filter-names" placeholder="e.g. vendor_id" autocomplete="off" spellcheck="false" required>
+        <datalist id="property-filter-names"></datalist>
+      </label>
+      <label class="property-filter-condition-field">Condition
+        <select id="property-filter-condition">
+          <option value="exists">Exists</option>
+          <option value="equals">Equals</option>
+          <option value="contains">Contains</option>
+        </select>
+      </label>
+      <label id="property-filter-value-field" hidden>Value
+        <input id="property-filter-value" type="text" autocomplete="off" spellcheck="false" disabled>
+      </label>
+      <button type="submit" class="property-filter-apply">Apply</button>
+    </form>
+    <div class="property-filter-status" id="property-filter-status" hidden>
+      <p id="property-filter-summary" role="status"></p>
+      <button type="button" class="property-filter-text-button" id="property-filter-clear">Clear filter</button>
+    </div>
+  </div>
+
   <!-- ── Facet Chips (event type / failed) ── -->
   <div class="facet-bar hidden" id="facet-chips"></div>
 
   <!-- ── Event List ── -->
   <div id="localStorage-items"></div>
+  <div class="card-horizontal-scroll" id="card-horizontal-scroll" role="region" aria-label="Scroll event details horizontally" tabindex="0" hidden>
+    <div aria-hidden="true"></div>
+  </div>
   <div class="no-match-msg">No events match the current filter</div>
 
   <script src="delivery-state.js"></script>
   <script src="event-state.js"></script>
   <script src="panel-history.js"></script>
-  <script src="popup.js"></script>
+  <script src="search-suggestions.js"></script>
+  <script src="property-filter.js"></script>
+  <script src="card-horizontal-scroll.js"></script>
+  <script src="sidepanel.js"></script>
   <script src="sidepanel-init.js"></script>
 </body>
 </html>

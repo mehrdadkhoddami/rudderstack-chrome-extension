@@ -1,6 +1,6 @@
 # RudderStack Tracker — Chrome Extension
 
-A Chrome extension for monitoring, capturing, and displaying **RudderStack analytics events** in real time. It intercepts network requests, reads queued events from **localStorage**, and presents them in a clean **side panel** or **popup** with syntax-highlighted JSON, a properties table, and per-event copy controls.
+A Chrome extension for monitoring, capturing, and displaying **RudderStack analytics events** in real time. It intercepts network requests, reads queued events from **localStorage**, and presents them in the **side panel** with syntax-highlighted JSON, a properties table, and per-event copy controls.
 
 ---
 
@@ -23,10 +23,10 @@ A Chrome extension for monitoring, capturing, and displaying **RudderStack analy
 - The page's `sendBeacon` API reports whether Chrome accepted the payload for sending. The extension also shows the HTTP response when `webRequest` can observe it
 
 ### Display
-- **Side panel** (primary UI) — opens with a single toolbar click; stays open across page navigations
-- **Popup** — lightweight alternative for quick inspection
+- **Side panel** — click the toolbar icon to open or close it. The panel stays open across page navigations
 - Syntax-highlighted, collapsible JSON viewer per event
 - Flat **properties table** with key/value rows and per-row copy icons
+- A scrollbar at the bottom of the panel scrolls wide content in the expanded event card in view
 - **Type badge** (`track` / `identify` / …) colour-coded per event type
 - **SENT** badge on events confirmed to have been dispatched in a network batch
 - **BATCH** badge on events captured via network interception
@@ -35,6 +35,8 @@ A Chrome extension for monitoring, capturing, and displaying **RudderStack analy
 - Empty-state illustration when the list is clear
 
 ### Filtering & Search
+- **Event name suggestions** — type in the search bar to see names from the current tab's captured events. Select a suggestion to filter by that exact name. Editing the search returns to text matching
+- **Advanced filter** — open the funnel button next to the search field and type a property name. Pick a suggestion from the current tab's captured events, including keys nested in objects and arrays, or enter the name manually. Use **Exists**, **Equals**, or **Contains** to match properties. Expanded cards show the matching rows, with **Show full event** available for the full details
 - **Scoped search** — the filter bar matches the event name, its type, the identity fields (`messageId`, `userId`, `anonymousId`) and the `properties` / `traits` subtree, so searching a property value (an order id, a SKU) finds the event. Envelope metadata is deliberately excluded — indexing `context`, `library`, `channel`, `integrations` and the page URL made common words match every row and stopped the name filter from narrowing anything
 - **Facet chips** below the toolbar filter by event type, with live counts; only types actually present are shown
 - **Failed** chip isolates events whose batch did not deliver successfully
@@ -90,7 +92,7 @@ Accessible via the ⚙ button in the side panel or from `chrome://extensions`:
                                           chrome.storage.local
                                                  │ read + change notifications
                                                  ▼
-                                          side panel / popup
+                                          side panel
 ```
 
 ### Key Files
@@ -102,10 +104,10 @@ Accessible via the ⚙ button in the side panel or from `chrome://extensions`:
 | `contentScript.js` | Injected into every page — coordinates interceptor, localStorage monitor, and port relay |
 | `interceptor.js` | Injected into page context — patches `fetch`, `XHR`, `sendBeacon` |
 | `storage-monitor.js` | Injected into page context — patches `localStorage` write methods |
-| `popup.js` | Shared UI logic for both popup and side panel — history display, filtering, and tab switching |
+| `sidepanel.js` | Side panel UI — history display, filtering, and tab switching |
 | `event-state.js` / `queue-parser.js` | Shared event state and queue decoding |
 | `delivery-state.js` | Page and browser request outcomes |
-| `sidepanel.html` / `popup.html` | UI shells |
+| `sidepanel.html` | Side panel markup |
 | `sidepanel-init.js` | Side panel settings button |
 | `settings.html` / `settings.js` | Options page |
 | `style.css` / `settings-style.css` | Design system — tokens, dark mode, component styles |

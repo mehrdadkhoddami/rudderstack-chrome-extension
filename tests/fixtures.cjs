@@ -30,8 +30,10 @@ function worker(storage = new Map(), queued = {}) {
   const onMessage = listener();
   const onRemoved = listener();
   const broadcasts = [];
+  const onInstalled = listener();
+  const panelBehaviors = [];
   const chrome = {
-    runtime: { id:'test-extension', onConnect, onMessage, onInstalled:listener(), onStartup:listener(),
+    runtime: { id:'test-extension', onConnect, onMessage, onInstalled, onStartup:listener(),
       getURL: name => 'chrome-extension://test-extension/' + name,
       sendMessage: async message => { broadcasts.push(message); }, getPlatformInfo: async () => ({}) },
     storage: {onChanged:listener(), local:{
@@ -43,7 +45,7 @@ function worker(storage = new Map(), queued = {}) {
     }},
     webRequest: {onBeforeRequest,onCompleted,onErrorOccurred},
     tabs: {onRemoved, get: async () => ({active:true}), sendMessage: async () => ({items:queued}), query:async()=>[]},
-    action: {onClicked:listener()},
+    sidePanel: { async setPanelBehavior(behavior) { panelBehaviors.push(behavior); } },
   };
   const ctx = sandbox({chrome, setTimeout: () => 1});
   for (const file of ['delivery-state.js', 'event-state.js', 'queue-parser.js', 'history-worker.js', 'network-worker.js', 'background.js']) run(ctx, file);
@@ -65,7 +67,7 @@ function worker(storage = new Map(), queued = {}) {
     const sender = { id:chrome.runtime.id, url:chrome.runtime.getURL('sidepanel.html') };
     return new Promise(resolve => onMessage.emit({type,tabId,...details}, sender, resolve));
   }
-  return {openPort, request, complete, items, command, broadcasts, onRemoved, onBeforeRequest};
+  return {openPort, request, complete, items, command, broadcasts, onRemoved, onBeforeRequest, onInstalled, panelBehaviors};
 }
 
 function page({ tabId=1, shared=new Map(), session=new Map() } = {}) {

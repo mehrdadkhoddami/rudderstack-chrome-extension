@@ -1,4 +1,4 @@
-// popup.js
+// sidepanel.js
 /*!
  * RudderStack Tracker Chrome Extension
  * Developed by: Mehrdad Khoddami
@@ -20,6 +20,8 @@
 // The display order for type facets.
 const TRACKED_EVENT_TYPES = ['track', 'page', 'screen', 'identify', 'group', 'alias'];
 const eventState = RS_EVENT_STATE;
+const propertyFilters = RS_PROPERTY_FILTER;
+const searchSuggestions = RS_SEARCH_SUGGESTIONS;
 
 // ── Per-tab in-memory cache ───────────────────────────────────────────────────
 const tabCache = new Map();
@@ -100,68 +102,238 @@ chrome.storage.local.get(['showJsonViewer', 'enableDebug'], (res) => {
 // ── DOM refs ──────────────────────────────────────────────────────────────────
 const filterInput = document.getElementById('filter-input');
 const clearBtn    = document.getElementById('clear-btn');
+const eventSuggestions = document.getElementById('event-suggestions');
 const itemList    = document.getElementById('localStorage-items');
 const chipBar     = document.getElementById('facet-chips');
+const propertyToggle = document.getElementById('property-filter-toggle');
+const propertyForm = document.getElementById('property-filter-form');
+const propertyKey = document.getElementById('property-filter-key');
+const propertyNames = document.getElementById('property-filter-names');
+const propertyCondition = document.getElementById('property-filter-condition');
+const propertyValue = document.getElementById('property-filter-value');
+const propertyValueField = document.getElementById('property-filter-value-field');
+const propertyStatus = document.getElementById('property-filter-status');
+const propertySummary = document.getElementById('property-filter-summary');
+const propertyClear = document.getElementById('property-filter-clear');
 
 // ── Active facets ─────────────────────────────────────────────────────────────
 let activeType   = 'all';   // 'all' | one of TRACKED_EVENT_TYPES
 let failedOnly   = false;   // show only events whose batch failed
+let exactEventName = '';
+let eventSuggestionsRequested = false;
+let eventOptions = [];
+let activeEventOption = -1;
+let propertyFilter = null;
+let suggestionSource;
+let suggestedNames;
+let refreshCardScroll;
 
 const JSON_CLASSES = {
   int: 'json-int', float: 'json-float', boolean: 'json-boolean',
   null: 'json-null', string: 'json-string', object: 'json-object', array: 'json-array',
 };
 
-// ── Placeholder easter egg ────────────────────────────────────────────────────
-document.addEventListener('DOMContentLoaded', () => {
-  const input = document.getElementById('filter-input');
-  if (!localStorage.getItem('shownPlaceholderOnce')) {
-    input.placeholder = "Developed with ❤️ by Mehrdad Khoddami";
-    setTimeout(() => {
-      input.style.opacity = '0';
-      setTimeout(() => {
-        input.placeholder = 'Filter events...';
-        input.style.opacity = '1';
-        localStorage.setItem('shownPlaceholderOnce', 'true');
-      }, 500);
-    }, 5000);
-  } else {
-    input.placeholder = 'Filter events...';
-  }
-});
-
 // ── Filter ────────────────────────────────────────────────────────────────────
 // Search runs against the event's indexed fields and properties or traits.
 function applyFilter() {
   const q = filterInput.value.trim().toLowerCase();
   clearBtn.style.display = q ? 'block' : 'none';
+  filterInput.classList.toggle('exact-event-name', Boolean(exactEventName));
 
   let visible = 0;
-  document.querySelectorAll('#localStorage-items .item').forEach(el => {
+  for (const el of itemList.children) {
     const haystack = el.getAttribute('data-search') || '';
     const type     = el.getAttribute('data-type') || '';
     const failed   = el.getAttribute('data-failed') === '1';
 
-    const matchesText   = !q || haystack.includes(q);
+    const matchesText = exactEventName
+      ? el.getAttribute('data-event-name') === exactEventName
+      : !q || haystack.includes(q);
     const matchesType   = activeType === 'all' || type === activeType;
     const matchesStatus = !failedOnly || failed;
-    const show = matchesText && matchesType && matchesStatus;
+    const matchesProperties = el.rsFilterProperties(propertyFilter);
+    const show = matchesText && matchesType && matchesStatus && matchesProperties;
 
     el.classList.toggle('hidden', !show);
     if (show) visible++;
-  });
+  }
 
   // Distinguish "nothing captured yet" from "filter matched nothing"
   const hasItems = itemList.children.length > 0;
   document.body.classList.toggle('no-matches', hasItems && visible === 0);
+
+  if (propertyFilter) {
+    const { key, condition, value } = propertyFilter;
+    const rule = condition === 'exists' ? `${key} exists` : `${key} ${condition} ${JSON.stringify(value)}`;
+    const summary = `${visible} of ${itemList.children.length} events · ${rule}`;
+    if (propertySummary.textContent !== summary) propertySummary.textContent = summary;
+  }
+  if (eventSuggestionsRequested) updateEventSuggestions();
+  if (!propertyForm.hidden) updatePropertySuggestions();
+  refreshCardScroll?.();
 }
 
-filterInput.addEventListener('input', applyFilter);
+function highlightEventOption(index) {
+  eventSuggestions.children[activeEventOption]?.setAttribute('aria-selected', 'false');
+  activeEventOption = index;
+  const option = eventSuggestions.children[index];
+  if (option) {
+    option.setAttribute('aria-selected', 'true');
+    filterInput.setAttribute('aria-activedescendant', option.id);
+  } else {
+    filterInput.removeAttribute('aria-activedescendant');
+  }
+}
+
+function updateEventSuggestions() {
+  const items = currentTabId ? getTabCache(currentTabId).items.values() : [];
+  const names = searchSuggestions.suggestNames(searchSuggestions.collectEventNames(items), filterInput.value);
+  if (names.length !== eventOptions.length || names.some((name, index) => name !== eventOptions[index])) {
+    const previousName = eventOptions[activeEventOption];
+    eventOptions = names;
+    eventSuggestions.replaceChildren(...names.map((name, index) => {
+      const option = document.createElement('div');
+      option.id = 'event-suggestion-' + index;
+      option.className = 'event-suggestion';
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', 'false');
+      option.textContent = name;
+      return option;
+    }));
+    highlightEventOption(names.indexOf(previousName));
+  }
+  eventSuggestions.hidden = names.length === 0;
+  filterInput.setAttribute('aria-expanded', String(!eventSuggestions.hidden));
+}
+
+function dismissEventSuggestions() {
+  eventSuggestionsRequested = false;
+  eventSuggestions.hidden = true;
+  filterInput.setAttribute('aria-expanded', 'false');
+  highlightEventOption(-1);
+}
+
+function selectEventSuggestion(name) {
+  exactEventName = name;
+  filterInput.value = name;
+  dismissEventSuggestions();
+  applyFilter();
+}
+
+filterInput.addEventListener('input', () => {
+  exactEventName = '';
+  if (filterInput.value.trim()) {
+    eventSuggestionsRequested = true;
+    highlightEventOption(-1);
+  } else {
+    dismissEventSuggestions();
+  }
+  applyFilter();
+});
+filterInput.addEventListener('focus', () => {
+  if (exactEventName || !filterInput.value.trim()) return;
+  eventSuggestionsRequested = true;
+  updateEventSuggestions();
+});
+filterInput.addEventListener('blur', dismissEventSuggestions);
+filterInput.addEventListener('keydown', event => {
+  if (event.isComposing) return;
+  if (event.key === 'Escape' && eventSuggestionsRequested) {
+    event.preventDefault();
+    dismissEventSuggestions();
+  } else if (event.key === 'Enter' && activeEventOption >= 0) {
+    event.preventDefault();
+    selectEventSuggestion(eventOptions[activeEventOption]);
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    eventSuggestionsRequested = true;
+    updateEventSuggestions();
+    if (!eventOptions.length) return;
+    event.preventDefault();
+    const last = eventOptions.length - 1;
+    const index = event.key === 'ArrowDown'
+      ? Math.min(activeEventOption + 1, last)
+      : activeEventOption <= 0 ? last : activeEventOption - 1;
+    highlightEventOption(index);
+    eventSuggestions.children[index].scrollIntoView({ block: 'nearest' });
+  }
+});
+eventSuggestions.addEventListener('mousedown', event => {
+  if (event.target.closest('.event-suggestion')) event.preventDefault();
+});
+eventSuggestions.addEventListener('click', event => {
+  const option = event.target.closest('.event-suggestion');
+  if (option) selectEventSuggestion(option.textContent);
+});
 clearBtn.addEventListener('click', () => {
+  exactEventName = '';
   filterInput.value = '';
-  clearBtn.style.display = 'none';
+  dismissEventSuggestions();
   applyFilter();
   filterInput.focus();
+});
+
+function updatePropertySuggestions() {
+  const items = currentTabId ? getTabCache(currentTabId).items : null;
+  if (items !== suggestionSource) {
+    suggestionSource = items;
+    suggestedNames = propertyFilters.collectNames(items?.values() ?? []);
+  }
+  const suggestions = searchSuggestions.suggestNames(suggestedNames, propertyKey.value);
+  if (suggestions.length === propertyNames.options.length
+      && suggestions.every((name, index) => name === propertyNames.options[index].value)) return;
+
+  propertyNames.replaceChildren(...suggestions.map(name => {
+    const option = document.createElement('option');
+    option.value = name;
+    return option;
+  }));
+}
+
+function updatePropertyValueField() {
+  const condition = propertyCondition.value;
+  propertyValueField.hidden = condition === 'exists';
+  propertyValue.disabled = condition === 'exists';
+  propertyValue.required = condition === 'contains';
+  propertyValue.placeholder = condition === 'equals' ? 'Blank matches empty text' : 'Find text in value';
+}
+
+function setPropertyFormOpen(open) {
+  propertyForm.hidden = !open;
+  propertyToggle.setAttribute('aria-expanded', String(open));
+  if (open) updatePropertySuggestions();
+  (open ? propertyKey : propertyToggle).focus();
+}
+
+propertyToggle.addEventListener('click', () => setPropertyFormOpen(propertyForm.hidden));
+propertyKey.addEventListener('input', () => {
+  propertyKey.setCustomValidity('');
+  updatePropertySuggestions();
+});
+propertyCondition.addEventListener('change', updatePropertyValueField);
+propertyForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const key = propertyKey.value.trim();
+  if (!key) {
+    propertyKey.setCustomValidity('Enter a property name.');
+    propertyKey.reportValidity();
+    return;
+  }
+
+  propertyFilter = { key, condition: propertyCondition.value, value: propertyValue.value };
+  propertyStatus.hidden = false;
+  propertyToggle.classList.add('active');
+  setPropertyFormOpen(false);
+  applyFilter();
+});
+propertyClear.addEventListener('click', () => {
+  propertyFilter = null;
+  propertyForm.reset();
+  propertyKey.setCustomValidity('');
+  updatePropertyValueField();
+  propertyStatus.hidden = true;
+  propertyToggle.classList.remove('active');
+  (propertyForm.hidden ? propertyToggle : propertyKey).focus();
+  applyFilter();
 });
 
 // ── Facet chips (event type + failed-only) ────────────────────────────────────
@@ -262,6 +434,7 @@ function renderAll() {
     itemList.innerHTML = '';
     document.body.classList.add('clear-list');
     renderChips();
+    applyFilter();
     return;
   }
 
@@ -388,9 +561,10 @@ function stampFilterAttrs(el, data) {
   catch (e) { index = String(data.originalKey || '').toLowerCase(); }
 
   el.setAttribute('data-search', index);
+  el.setAttribute('data-event-name', searchSuggestions.eventName(data));
   el.setAttribute('data-type', data.eventType || 'unknown');
   el.setAttribute('data-failed', data.httpOk === false ? '1' : '0');
-  el.rsSearchKey = [data.originalKey, data.eventType, data.ownership];
+  el.rsSearchKey = [data.originalKey, data.eventType, data.ownership, data.source, data.timestamp];
 }
 
 // Updates an already-rendered row without rebuilding it.
@@ -431,11 +605,11 @@ function refreshRow(el, data, sentIds, pinnedIds) {
   }
   el.classList.toggle('failed-item', data.httpOk === false);
 
-  const searchKey = [data.originalKey, data.eventType, data.ownership];
+  const searchKey = [data.originalKey, data.eventType, data.ownership, data.source, data.timestamp];
   const contentChanged = searchKey.some((part, i) => part !== el.rsSearchKey?.[i]);
   if (contentChanged) {
     stampFilterAttrs(el, data);
-    if (contentChanged) el.rsUpdateDetails(data);
+    el.rsUpdateDetails(data);
     el.querySelector('.subtitle').textContent = data.originalKey || key;
     if (data.ownership === 'unknown') el.title = 'Queue entry from shared storage. Originating tab is unknown.';
     else el.removeAttribute('title');
@@ -457,6 +631,7 @@ function switchToTab(newTabId) {
   // Wipe DOM — no items from the previous tab should remain visible
   itemList.innerHTML = '';
   document.body.classList.add('clear-list');
+  applyFilter();
   //console.log(`[RS DEBUG] switchToTab: DOM cleared, loading tab ${newTabId}`);
 
   const cache = getTabCache(newTabId);
@@ -635,9 +810,10 @@ function createPinButton(msgId, isPinned) {
   return btn;
 }
 
-function createTableFromJson(json) {
+function createPropertiesTable(entries, filtered) {
   const table = document.createElement('table');
   table.className = 'json-table';
+  if (filtered) table.classList.add('filtered-properties-table');
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
   ['Key', 'Value'].forEach(t => {
@@ -648,7 +824,7 @@ function createTableFromJson(json) {
   thead.appendChild(hr);
   table.appendChild(thead);
   const tbody = document.createElement('tbody');
-  Object.entries(json).sort((a, b) => a[0].localeCompare(b[0])).forEach(([k, v]) => {
+  for (const [k, v] of [...entries].sort((a, b) => a[0].localeCompare(b[0]))) {
     const row = document.createElement('tr');
     const kc = document.createElement('td'); kc.textContent = k; row.appendChild(kc);
     const vc = document.createElement('td');
@@ -659,7 +835,7 @@ function createTableFromJson(json) {
     addPropertyCopy(kc, k, v);
     row.appendChild(vc);
     tbody.appendChild(row);
-  });
+  }
   table.appendChild(tbody);
   return table;
 }
@@ -735,45 +911,85 @@ function createItemElement(key, data, isSent, isPinned) {
 
   const pinBtn = createPinButton(data.msgId || key, isPinned);
 
-  const toggleIcon = document.createElement('span');
+  const toggleIcon = document.createElement('button');
+  toggleIcon.type = 'button';
   toggleIcon.className = 'toggle-icon collapsed';
-  toggleIcon.innerHTML = '<img src="images/expand_more-128.png" class="view-more" />';
+  toggleIcon.setAttribute('aria-label', 'Event details');
+  toggleIcon.setAttribute('aria-expanded', 'false');
+  toggleIcon.innerHTML = '<img src="images/expand_more-128.png" class="view-more" alt="">';
 
   const valueContainer = document.createElement('div');
   valueContainer.className = 'value-container';
+  valueContainer.inert = true;
 
+  const detailsToggle = document.createElement('button');
+  detailsToggle.type = 'button';
+  detailsToggle.className = 'property-filter-text-button event-details-toggle';
+  detailsToggle.hidden = true;
   const propertiesDiv = document.createElement('div');
   propertiesDiv.className = 'properties-value';
   const insideValueContainer = document.createElement('div');
   insideValueContainer.className = 'inside-value-container';
-  insideValueContainer.hidden = !_showJsonViewer;
-  valueContainer.append(propertiesDiv, insideValueContainer);
+  valueContainer.append(detailsToggle, propertiesDiv, insideValueContainer);
 
-  let tableReady = false;
+  let appliedFilter = null;
+  let matchedRows = null;
+  let showFullEvent = false;
+  let renderedRows;
   let jsonReady = false;
+
+  function renderDetails() {
+    const projection = showFullEvent ? null : matchedRows;
+    const fullEventLabel = _showJsonViewer ? 'Show full event' : 'Show all properties';
+    detailsToggle.hidden = !matchedRows?.length;
+    detailsToggle.textContent = showFullEvent ? 'Show matching properties' : fullEventLabel;
+    insideValueContainer.hidden = !_showJsonViewer || projection !== null;
+    if (valueContainer.inert) return;
+
+    if (renderedRows !== projection) {
+      const properties = data.propertiesKey || data.parsedValue?.properties || data.parsedValue?.traits;
+      const rows = projection ?? (properties && typeof properties === 'object' ? Object.entries(properties) : null);
+      propertiesDiv.replaceChildren();
+      if (rows?.length) propertiesDiv.appendChild(createPropertiesTable(rows, projection !== null));
+      renderedRows = projection;
+    }
+
+    if (!insideValueContainer.hidden && !jsonReady) {
+      const valueDiv = document.createElement('pre');
+      valueDiv.className = 'value';
+      try {
+        if (data.parsedValue) valueDiv.appendChild(prettyPrintJson(data.parsedValue));
+        else valueDiv.textContent = data.value || 'No value available';
+      } catch { valueDiv.textContent = data.value || 'Error displaying value'; }
+      insideValueContainer.append(createCopyButton(data.parsedValue ?? data.value ?? {}), valueDiv);
+      jsonReady = true;
+    }
+    refreshCardScroll?.();
+  }
+
+  detailsToggle.addEventListener('click', () => {
+    showFullEvent = !showFullEvent;
+    renderDetails();
+    refreshCardScroll?.(valueContainer);
+  });
+  itemDiv.rsRenderDetails = renderDetails;
+  itemDiv.rsFilterProperties = filter => {
+    if (filter !== appliedFilter) {
+      appliedFilter = filter;
+      matchedRows = filter ? propertyFilters.matchingRows(data.parsedValue?.properties, filter) : null;
+      showFullEvent = false;
+      renderDetails();
+    }
+    return matchedRows === null || matchedRows.length > 0;
+  };
   itemDiv.rsUpdateDetails = replacement => {
     data = replacement;
-    tableReady = false;
+    matchedRows = appliedFilter ? propertyFilters.matchingRows(data.parsedValue?.properties, appliedFilter) : null;
+    renderedRows = undefined;
     jsonReady = false;
     propertiesDiv.replaceChildren();
     insideValueContainer.replaceChildren();
-    if (valueContainer.classList.contains('expanded')) itemDiv.rsRenderDetails();
-  };
-  itemDiv.rsRenderDetails = () => {
-    if (!tableReady) {
-      const properties = data.propertiesKey || data.parsedValue?.properties || data.parsedValue?.traits;
-      if (properties && typeof properties === 'object') propertiesDiv.appendChild(createTableFromJson(properties));
-      tableReady = true;
-    }
-    if (jsonReady || !_showJsonViewer) return;
-    const valueDiv = document.createElement('pre');
-    valueDiv.className = 'value';
-    try {
-      if (data.parsedValue) valueDiv.appendChild(prettyPrintJson(data.parsedValue));
-      else valueDiv.textContent = data.value || 'No value available';
-    } catch { valueDiv.textContent = data.value || 'Error displaying value'; }
-    insideValueContainer.append(createCopyButton(data.parsedValue ?? data.value ?? {}), valueDiv);
-    jsonReady = true;
+    renderDetails();
   };
   headerDiv.appendChild(keyContainer);
   headerDiv.appendChild(pinBtn);
@@ -782,8 +998,12 @@ function createItemElement(key, data, isSent, isPinned) {
   itemDiv.appendChild(valueContainer);
 
   headerDiv.addEventListener('click', () => {
-    toggleIcon.classList.toggle('collapsed');
-    if (valueContainer.classList.toggle('expanded')) itemDiv.rsRenderDetails();
+    const expanded = valueContainer.classList.toggle('expanded');
+    toggleIcon.classList.toggle('collapsed', !expanded);
+    toggleIcon.setAttribute('aria-expanded', String(expanded));
+    valueContainer.inert = !expanded;
+    if (expanded) renderDetails();
+    refreshCardScroll?.(expanded ? valueContainer : undefined);
   });
   return itemDiv;
 }
@@ -794,12 +1014,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   onPanelHistoryChanged(changes);
   if (changes.showJsonViewer) {
     _showJsonViewer = changes.showJsonViewer.newValue !== false;
-    document.querySelectorAll('.inside-value-container').forEach(el => {
-      el.hidden = !_showJsonViewer;
-      if (_showJsonViewer && el.parentElement.classList.contains('expanded')) {
-        el.closest('.item')?.rsRenderDetails();
-      }
-    });
+    for (const item of itemList.children) item.rsRenderDetails();
   }
   if (changes.enableDebug) _debugEnabled = changes.enableDebug.newValue === true;
 });
@@ -823,6 +1038,7 @@ function addPropertyCopy(cell, key, value) {
 
 // ── Initialization ────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', function() {
+  refreshCardScroll = bindCardScrollbar(itemList, document.querySelector('.header'), document.getElementById('card-horizontal-scroll'));
   getCurrentTabId((tabId) => {
     if (!tabId) { rsWarn('[RS Panel] No valid tab ID'); return; }
 

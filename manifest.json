@@ -3,7 +3,7 @@
   "name": "RudderStack Tracker",
   "version": "2.0.1",
   "author": "Mehrdad Khoddami",
-  "description": "A Chrome extension for reading and displaying RudderStack-related data stored temporarily in Local Storage or sent as batch. It processes the stored JSON data (such as beautifying the JSON) and presents RudderStack events like track events in a popup or side panel.",
+  "description": "Inspect RudderStack events queued in localStorage or sent in batches from the Chrome side panel.",
   "permissions": [
     "storage",
     "activeTab",
@@ -58,7 +58,7 @@
   },
   "minimum_chrome_version": "116",
   "action": {
-    "default_title": "Open side panel"
+    "default_title": "Toggle RudderStack side panel"
   },
   "side_panel": {
     "default_path": "sidepanel.html"

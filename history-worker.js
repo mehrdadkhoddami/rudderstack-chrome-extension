@@ -54,8 +54,7 @@ export function createHistory() {
   }
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    const isPanel = sender.url === chrome.runtime.getURL('sidepanel.html')
-      || sender.url === chrome.runtime.getURL('popup.html');
+    const isPanel = sender.url === chrome.runtime.getURL('sidepanel.html');
     if (!isPanel || sender.id !== chrome.runtime.id || !validTab(message.tabId)) return;
     const tabId = message.tabId;
     let action;

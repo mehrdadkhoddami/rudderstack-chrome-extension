@@ -1,5 +1,12 @@
 const { test } = require('node:test');
-const { assert, page, tick, event, sandbox, run, runCode, listener } = require('./fixtures.cjs');
+const { assert, page, worker, tick, event, sandbox, run, runCode, listener } = require('./fixtures.cjs');
+
+test('installation configures the toolbar to toggle the side panel', () => {
+  const app = worker();
+  app.onInstalled.emit({ reason: 'install' });
+  assert.equal(app.panelBehaviors.length, 1);
+  assert.equal(app.panelBehaviors[0].openPanelOnActionClick, true);
+});
 
 test('incremental queue updates batch writes', async () => {
   const fixed=page();
@@ -35,7 +42,9 @@ test('panel inserts multiple rows in display order and preserves string values',
   run(ctx,'delivery-state.js');
   run(ctx,'event-state.js');
   run(ctx,'panel-history.js');
-  run(ctx,'popup.js');
+  run(ctx,'search-suggestions.js');
+  run(ctx,'property-filter.js');
+  run(ctx,'sidepanel.js');
   runCode(ctx, `
     buildRow = key => ({getAttribute:()=>key,classList:{add(){}}});
     refreshRow = renderChips = applyFilter = () => {};

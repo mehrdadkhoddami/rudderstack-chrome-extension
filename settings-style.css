@@ -100,6 +100,23 @@ body {
   margin-top: 3px;
 }
 
+.developer-credit {
+  display: inline-block;
+  margin-top: 7px;
+  color: var(--brand-dim);
+  font-size: 12.5px;
+  text-underline-offset: 3px;
+}
+
+.developer-credit:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .developer-credit { color: var(--brand); }
+}
+
 /* ── Card ── */
 .card {
   background: var(--surface);

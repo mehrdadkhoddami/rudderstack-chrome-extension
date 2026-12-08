@@ -41,7 +41,7 @@ const network = monitorNetwork({
   connected: tabId => ports.has(tabId), hasPorts: () => ports.size > 0, isClosed: tabId => history.isClosed(tabId),
   emitBatch(capture, requestId) {
     history.relay(capture.tabId, {
-      type: 'updatePopup', source: 'network', data: capture.batch,
+      source: 'network', data: capture.batch,
       timestamp: capture.timestamp, startedAt: capture.startedAt, requestId,
     });
   },
@@ -63,7 +63,7 @@ chrome.runtime.onConnect.addListener(port => {
     if (history.isClosed(tabId)) return;
     if (message.type === 'storageChanged') {
       RS_QUEUE.relay(tabId, () => history.relay(tabId, {
-        type: 'updatePopup', source: 'localStorage', data: message.data, timestamp: message.timestamp,
+        source: 'localStorage', data: message.data, timestamp: message.timestamp,
       }));
     } else {
       network.observeHook(tabId, port.sender, message);
@@ -93,7 +93,8 @@ async function cleanOrphanedStorage() {
 
 
 chrome.runtime.onStartup.addListener(() => cleanOrphanedStorage().catch(error => log(error.message)));
-chrome.runtime.onInstalled.addListener(() => cleanOrphanedStorage().catch(error => log(error.message)));
-chrome.action.onClicked.addListener(tab => {
-  chrome.sidePanel.open({ tabId: tab.id }).catch(error => console.error('[RS worker]', error));
+chrome.runtime.onInstalled.addListener(() => {
+  cleanOrphanedStorage().catch(error => log(error.message));
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+    .catch(error => console.error('[RS worker] Could not configure the side panel:', error));
 });
