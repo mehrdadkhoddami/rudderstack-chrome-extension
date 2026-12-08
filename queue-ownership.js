@@ -3,8 +3,7 @@
   function create() {
     const owned = new Set();
     let tabId;
-    let injected = false;
-    const ownershipKey = () => '__rs_owned_msg_ids';
+    const ownershipKey = () => tabId === undefined ? null : '__rs_owned_msg_ids_' + tabId;
     function restoreOwnership() {
       const key = ownershipKey();
       if (!key) return;
@@ -26,33 +25,29 @@
     function collect(patterns) {
       if (!owned.size) return {};
       try {
-        return RS_QUEUE.scan(localStorage, patterns, id => owned.has(id));
+        return RS_QUEUE.scan(localStorage, patterns, id => owned.has(id), 'document');
       } catch { return {}; }
     }
 
     function claim({ value, previous, timestamp = Date.now() }) {
-
+      const before = RS_QUEUE.parse(previous);
       const items = Object.create(null);
       for (const [id, event] of RS_QUEUE.parse(value)) {
-
+        if (before.has(id)) continue;
         owned.add(id);
-        items[id] = RS_QUEUE.item(event, timestamp);
+        items[id] = RS_QUEUE.item(event, timestamp, 'document');
       }
       if (Object.keys(items).length) saveOwnership();
       return items;
     }
 
-    restoreOwnership();
-    function identify() {}
-    function setup(inject, update, recover) {
-      if (injected) return;
-      injected = true;
-      inject('storage-monitor.js', {}, () => {
-        update();
-        recover();
-      }, () => { injected = false; });
+    function identify(id) {
+      if (tabId === id) return;
+      tabId = id;
+      restoreOwnership();
     }
-    return { collect, claim, identify, setup, ready: () => true };
+    function setup() {}
+    return { collect, claim, identify, setup, ready: () => tabId !== undefined };
   }
   globalThis.RS_QUEUE_OWNERSHIP = { create };
 })();

@@ -24,7 +24,8 @@
       let value = JSON.parse(raw);
       if (typeof value === 'string') value = JSON.parse(value);
       if (!value || typeof value !== 'object') return events;
-      for (const element of Object.values(value)) {
+      const direct = !Array.isArray(value) && unwrap(value);
+      for (const element of direct ? [value] : Object.values(value)) {
         const event = unwrap(element);
         if (event?.messageId && types.has(event.type)) events.set(String(event.messageId), event);
       }
@@ -54,11 +55,11 @@
 
 
   function scanUnattributed(storage, patterns) {
-    return scan(storage, patterns, () => true);
+    return scan(storage, patterns, () => true, 'unknown');
   }
 
   function relay(tabId, notify) {
-    chrome.tabs.get(tabId).then(tab => { if (tab.active) notify(); }).catch(() => {});
+    notify();
   }
 
   globalThis.RS_QUEUE = { matches, parse, item, scan, scanUnattributed, relay };

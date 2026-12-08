@@ -1,12 +1,13 @@
 // Page-world hook for writes to the shared SDK queue.
 (() => {
-  if (document.currentScript?.dataset.rsDynamic !== 'true') return;
   if (window.__rsStorageMonitorInstalled) return;
   let storage;
   try { storage = window.localStorage; } catch { return; }
 
-  const { setItem, removeItem, clear } = storage;
+  const target = Storage.prototype;
+  const { getItem, setItem, removeItem, clear } = target;
   let patterns = { patternRudder: true, patternQueue: true, customRules: [] };
+  let configured = false;
   let lastNotification = 0;
 
   function matches(key) {
@@ -29,21 +30,31 @@
       patternQueue: detail.patternQueue !== false,
       customRules: Array.isArray(detail.customRules) ? detail.customRules : [],
     };
+    configured = true;
   });
 
-  storage.setItem = function (key, value) {
-    const result = Reflect.apply(setItem, storage, arguments);
-    if (matches(key) && typeof value === 'string') notify({ key, value, timestamp: Date.now() });
+  target.setItem = function (key, value) {
+    const track = this === storage && (!configured || matches(key));
+    let previous;
+    if (track && typeof key === 'string') {
+      try { previous = Reflect.apply(getItem, this, [key]); } catch { /* Best effort. */ }
+    }
+    const result = Reflect.apply(setItem, this, arguments);
+    if (track && typeof key === 'string' && typeof value === 'string') {
+      if (previous !== undefined && previous !== value) {
+        notify({ key, value, previous, timestamp: Date.now() });
+      }
+    }
     return result;
   };
-  storage.removeItem = function (key) {
-    const result = Reflect.apply(removeItem, storage, arguments);
-    if (matches(key)) ping();
+  target.removeItem = function (key) {
+    const result = Reflect.apply(removeItem, this, arguments);
+    if ( this === storage && matches(key)) ping();
     return result;
   };
-  storage.clear = function () {
-    const result = Reflect.apply(clear, storage, arguments);
-    ping();
+  target.clear = function () {
+    const result = Reflect.apply(clear, this, arguments);
+    if (this === storage) ping();
     return result;
   };
   function ping() {
