@@ -1,7 +1,6 @@
 // Runs in the page world, where the RudderStack SDK calls browser APIs.
 (() => {
   const script = document.currentScript;
-  if (script?.dataset.rsDynamic !== 'true') return;
   if (window.__rsInterceptorInjected) return;
   window.__rsInterceptorInjected = true;
 
@@ -58,7 +57,10 @@
   }
 
   function matchURL(value) {
-    return value && value.includes(pattern) ? value : null;
+    if (typeof value !== 'string' && !(value instanceof URL)) return null;
+    const url = new URL(value, document.baseURI);
+    url.hash = '';
+    return url.href.includes(pattern) ? url.href : null;
   }
 
   const originalFetch = window.fetch;
@@ -70,7 +72,7 @@
       const isRequest = input instanceof Request;
       const method = init?.method || (isRequest ? input.method : 'GET');
       const url = typeof method === 'string' && method.toUpperCase() === 'POST'
-        && matchURL(isRequest ? input.url : String(input));
+        && matchURL(isRequest ? input.url : input);
       if (url) {
         request = makeRequest(url);
         const body = init?.body;
@@ -115,8 +117,10 @@
   const originalBeacon = navigator.sendBeacon;
   if (typeof originalBeacon === 'function') navigator.sendBeacon = function (url, body) {
     let request;
-    const matched = matchURL(url);
-    if (matched) request = makeRequest(matched);
+    try {
+      const matched = matchURL(url);
+      if (matched) request = makeRequest(matched);
+    } catch (error) { warn('Could not observe sendBeacon', error); }
     const queued = Reflect.apply(originalBeacon, this, arguments);
     if (request) {
       try { readBody(body, request, 'sendBeacon'); }
@@ -145,7 +149,7 @@
       const url = matchURL(details.url);
       if (url) request = makeRequest(url);
     };
-    observe();
+    try { observe(); } catch (error) { warn('Could not observe XMLHttpRequest', error); }
     const onEnd = () => {
       const status = this.status;
       publishResult(request, status, status >= 200 && status < 300,
