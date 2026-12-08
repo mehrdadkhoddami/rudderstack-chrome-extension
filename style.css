@@ -13,7 +13,7 @@
   --brand-glow:    rgba(79, 110, 247, 0.25);
   --brand-shadow:  rgba(58, 86, 212, 0.12);
   --brand-muted: rgba(79, 110, 247, 0.06);
-  
+
   /* Table */
   --table-stripe: rgba(0, 0, 0, 0.015);
   --table-hover: rgba(79, 110, 247, 0.08);
@@ -67,7 +67,7 @@
     --brand-dim:    #5470E8;
     --brand-glow:   rgba(108,138,255,.20);
     --brand-muted:  rgba(108,138,255,.08);
-	
+
 	--table-stripe: rgba(255, 255, 255, 0.02);
     --table-hover: rgba(108, 138, 255, 0.15);
 
@@ -322,34 +322,34 @@ body.clear-list::after { opacity: 1; }
 
 /* ── New item animation ──────────────────────────────────────── */
 @keyframes slideIn {
-  from { 
-    opacity: 0; 
-    transform: translateY(6px); 
+  from {
+    opacity: 0;
+    transform: translateY(6px);
   }
-  to { 
-    opacity: 1; 
-    transform: translateY(0); 
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
 @keyframes glowPulse {
-  0% { 
+  0% {
     box-shadow: var(--shadow-sm), 0 0 0 0 rgba(79, 110, 247, 0);
   }
-  30% { 
-    box-shadow: var(--shadow), 
-                0 0 0 1px var(--brand-dim), 
+  30% {
+    box-shadow: var(--shadow),
+                0 0 0 1px var(--brand-dim),
                 0 0 10px 2px var(--brand-glow);
   }
-  100% { 
+  100% {
     box-shadow: var(--shadow-sm), 0 0 0 0 rgba(79, 110, 247, 0);
   }
 }
 
 .item.new-item {
-  border: 1px solid var(--border);  
+  border: 1px solid var(--border);
   animation: slideIn 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards,
-             glowPulse 2.5s ease-in-out 0.5s 1 forwards; 
+             glowPulse 2.5s ease-in-out 0.5s 1 forwards;
 }
 
 /* ── Badges (NEW / corner tags) ──────────────────────────────── */
@@ -508,7 +508,7 @@ body.clear-list::after { opacity: 1; }
   color: var(--text-2);
   vertical-align: top;
   font-size: 12px;
-  transition: background-color var(--transition); 
+  transition: background-color var(--transition);
 }
 
 .json-table td:first-child {
@@ -516,7 +516,7 @@ font-family: var(--font-mono);
   color: var(--text-1);
   font-weight: 500;
   font-size: 11.5px;
-  width: 20%; 
+  width: 20%;
   min-width: 150px;
   white-space: nowrap;
   overflow: hidden;
@@ -533,8 +533,8 @@ font-family: var(--font-mono);
   background-color: var(--table-stripe);
 }
 
-.json-table tr:hover { 
-  background-color: var(--table-hover) !important; 
+.json-table tr:hover {
+  background-color: var(--table-hover) !important;
 }
 
 .json-table tr { position: relative; transition: var(--transition); }
@@ -605,6 +605,9 @@ pre.value {
   transition: opacity .15s ease;
 }
 th .copy-icon { display: none; }
+button.copy-icon { border: 0; padding: 0; background-color: transparent; }
+button.copy-icon:focus-visible { opacity: 1; }
+.json-table td { white-space: pre-wrap; }
 tr:hover .copy-icon { opacity: 0.5; }
 .copy-icon:hover { opacity: 1 !important; }
 

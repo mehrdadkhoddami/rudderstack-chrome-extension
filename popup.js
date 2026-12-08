@@ -245,13 +245,19 @@ function getCurrentTabId(callback) {
   } catch(e) { callback(null); }
 }
 
-function scheduleRender(force) {
-  renderAll(force);
+let renderFrame;
+function scheduleRender() {
+  if (renderFrame === undefined) {
+    renderFrame = requestAnimationFrame(() => {
+      renderFrame = undefined;
+      renderAll();
+    });
+  }
 }
 
 // ── Render — reads exclusively from the active tab's cache ────────────────────
 // `force` rebuilds the whole list; used when the sort order changes (pinning).
-function renderAll(force) {
+function renderAll() {
   if (!currentTabId) {
     itemList.innerHTML = '';
     document.body.classList.add('clear-list');
@@ -269,61 +275,33 @@ function renderAll(force) {
     return (b[1].timestamp || 0) - (a[1].timestamp || 0);
   });
 
-  // A forced rebuild throws away the DOM, so remember which rows the user had
-  // expanded and restore them afterwards.
-  let expandedKeys = null;
-  if (force) {
-    expandedKeys = new Set();
-    itemList.querySelectorAll('.item[data-key]').forEach(el => {
-      if (el.querySelector('.value-container.expanded')) {
-        expandedKeys.add(el.getAttribute('data-key'));
-      }
-    });
-    itemList.innerHTML = '';
-  }
-
   // Build a map of currently rendered DOM items
   const domMap = new Map();
   itemList.querySelectorAll('.item[data-key]').forEach(el => {
     domMap.set(el.getAttribute('data-key'), el);
   });
 
-  if (domMap.size === 0) {
+  if (domMap.size) {
+    for (const [index, [key, data]] of sorted.entries()) {
+      let row = domMap.get(key);
+      if (row) {
+        domMap.delete(key);
+        refreshRow(row, data, sentIds, pinnedIds);
+      } else {
+        row = buildRow(key, data, sentIds, pinnedIds);
+        animateRow(row);
+      }
+      const atIndex = itemList.children[index] || null;
+      if (atIndex !== row) itemList.insertBefore(row, atIndex);
+    }
+    domMap.forEach(row => row.remove());
+  } else if (domMap.size === 0) {
     // Fresh render — already in display order
     const frag = document.createDocumentFragment();
     sorted.forEach(([key, data]) => {
       frag.appendChild(buildRow(key, data, sentIds, pinnedIds));
     });
     itemList.appendChild(frag);
-  } else {
-    // Incremental update:
-    // - new item  -> insert above the first unpinned row
-    // - existing  -> refresh badges in place
-    // - stale     -> remove from DOM
-    sorted.forEach(([key, data]) => {
-      if (domMap.has(key)) {
-        const el = domMap.get(key);
-        domMap.delete(key);
-        refreshRow(el, data, sentIds, pinnedIds);
-      } else {
-        const el = buildRow(key, data, sentIds, pinnedIds);
-        const anchor = itemList.querySelector('.item:not(.pinned-item)') || null;
-        itemList.insertBefore(el, anchor);
-        animateRow(el);
-      }
-    });
-    // Remove DOM nodes no longer present in cache (tab cleared or switched)
-    domMap.forEach(el => el.remove());
-  }
-
-  // Restore expansion state after a forced rebuild
-  if (expandedKeys && expandedKeys.size) {
-    expandedKeys.forEach(k => {
-      const el = itemList.querySelector(`.item[data-key="${CSS.escape(k)}"]`);
-      if (!el) return;
-      el.querySelector('.value-container')?.classList.add('expanded');
-      el.querySelector('.toggle-icon')?.classList.remove('collapsed');
-    });
   }
 
   if (itemList.children.length > 0) {
@@ -443,9 +421,10 @@ function refreshRow(el, data, sentIds, pinnedIds) {
   }
 
   const badge = bc?.querySelector('.http-badge');
+  const outcome = JSON.stringify([data.httpStatus, data.httpOk, data.httpError]);
   if (data.httpStatus === undefined) {
     badge?.remove();
-  } else if (bc) {
+  } else if (bc && (!badge || badge.dataset.outcome !== outcome)) {
     const fresh = createHttpBadge(data);
     if (badge) badge.replaceWith(fresh);
     else bc.appendChild(fresh);
@@ -454,12 +433,14 @@ function refreshRow(el, data, sentIds, pinnedIds) {
 
   const searchKey = [data.originalKey, data.eventType, data.ownership];
   const contentChanged = searchKey.some((part, i) => part !== el.rsSearchKey?.[i]);
-  {
+  if (contentChanged) {
     stampFilterAttrs(el, data);
     if (contentChanged) el.rsUpdateDetails(data);
     el.querySelector('.subtitle').textContent = data.originalKey || key;
     if (data.ownership === 'unknown') el.title = 'Queue entry from shared storage. Originating tab is unknown.';
     else el.removeAttribute('title');
+  } else {
+    el.setAttribute('data-failed', data.httpOk === false ? '1' : '0');
   }
 }
 
@@ -562,17 +543,6 @@ async function scanLocalStorageDirect(tabId) {
 }
 
 // ── DOM helpers ───────────────────────────────────────────────────────────────
-function parseValue(value) {
-  if (value === null || value === undefined) return null;
-  if (typeof value === 'number' || typeof value === 'boolean') return value;
-  const str = String(value).trim().toLowerCase();
-  if (str === 'true') return true;
-  if (str === 'false') return false;
-  if (str === 'null') return null;
-  if (!isNaN(str) && str !== '') return str.includes('.') ? parseFloat(str) : parseInt(str, 10);
-  return String(value);
-}
-
 function detectType(value) {
   if (value === null) return 'null';
   if (typeof value === 'boolean') return 'boolean';
@@ -584,7 +554,7 @@ function detectType(value) {
 }
 
 function renderValueSpan(value, quotes = true) {
-  const original = parseValue(value);
+  const original = value;
   const type = detectType(original);
   const span = document.createElement('span');
   span.className = type === 'boolean' ? 'json-boolean-' + original : JSON_CLASSES[type] || '';
@@ -686,6 +656,7 @@ function createTableFromJson(json) {
     vc.appendChild(['int','float','boolean','null','string'].includes(type)
       ? renderValueSpan(v, false)
       : prettyPrintJson(v));
+    addPropertyCopy(kc, k, v);
     row.appendChild(vc);
     tbody.appendChild(row);
   });
@@ -786,7 +757,7 @@ function createItemElement(key, data, isSent, isPinned) {
     jsonReady = false;
     propertiesDiv.replaceChildren();
     insideValueContainer.replaceChildren();
-    itemDiv.rsRenderDetails();
+    if (valueContainer.classList.contains('expanded')) itemDiv.rsRenderDetails();
   };
   itemDiv.rsRenderDetails = () => {
     if (!tableReady) {
@@ -794,7 +765,7 @@ function createItemElement(key, data, isSent, isPinned) {
       if (properties && typeof properties === 'object') propertiesDiv.appendChild(createTableFromJson(properties));
       tableReady = true;
     }
-    if (jsonReady) return;
+    if (jsonReady || !_showJsonViewer) return;
     const valueDiv = document.createElement('pre');
     valueDiv.className = 'value';
     try {
@@ -804,7 +775,6 @@ function createItemElement(key, data, isSent, isPinned) {
     insideValueContainer.append(createCopyButton(data.parsedValue ?? data.value ?? {}), valueDiv);
     jsonReady = true;
   };
-  itemDiv.rsRenderDetails();
   headerDiv.appendChild(keyContainer);
   headerDiv.appendChild(pinBtn);
   headerDiv.appendChild(toggleIcon);
@@ -834,53 +804,22 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.enableDebug) _debugEnabled = changes.enableDebug.newValue === true;
 });
 
-// ── Row copy icon ─────────────────────────────────────────────────────────────
-(function attachRowCopySVG(joiner = ': ') {
-  function createCopyBtn() {
-    const btn = document.createElement('span');
-    btn.className = 'copy-icon';
-    btn.title = 'Copy row';
-    return btn;
-  }
-  function attachButtons() {
-    document.querySelectorAll('table tr').forEach(tr => {
-      if (tr.querySelector('.copy-icon')) return;
-      const firstCell = tr.querySelector('td, th');
-      if (!firstCell) return;
-      const btn = createCopyBtn();
-      firstCell.prepend(btn);
-      btn.addEventListener('click', e => { e.stopPropagation(); copyRow(tr, btn); });
-    });
-  }
-  function copyRow(tr, btn) {
-    const cells = Array.from(tr.querySelectorAll('td, th'));
-    const texts = cells.map(c => c.innerText.trim());
-    const parsed = parseValue(texts[1]);
-    texts[1] = detectType(parsed) === 'string' ? `"${parsed}"` : parsed;
-    const text = texts.join(joiner);
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text)
-        .then(() => { showCopied(btn); showToast('Key-Value copied!', 'success'); })
-        .catch(() => fallback(text, btn));
-    } else { fallback(text, btn); }
-  }
-  function fallback(text, btn) {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px';
-      document.body.appendChild(ta); ta.focus(); ta.select();
-      if (document.execCommand('copy')) { showCopied(btn); showToast('Key-Value copied!', 'success'); }
-      ta.remove();
-    } catch(e) {}
-  }
-  function showCopied(btn) {
-    if (!btn) return;
-    btn.classList.add('copied');
-    setTimeout(() => btn.classList.remove('copied'), 2000);
-  }
-  attachButtons();
-  new MutationObserver(attachButtons).observe(document.body, { childList: true, subtree: true });
-})();
+function addPropertyCopy(cell, key, value) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'copy-icon';
+  button.title = 'Copy row';
+  button.setAttribute('aria-label', 'Copy ' + key);
+  button.addEventListener('click', event => {
+    event.stopPropagation();
+    navigator.clipboard.writeText(key + ': ' + JSON.stringify(value)).then(() => {
+      button.classList.add('copied');
+      showToast('Key-Value copied!', 'success');
+      setTimeout(() => button.classList.remove('copied'), 1000);
+    }).catch(() => showToast('Failed to copy', 'error'));
+  });
+  cell.prepend(button);
+}
 
 // ── Initialization ────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', function() {
