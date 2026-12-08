@@ -7,7 +7,7 @@
 
 // ═══════════════════════════════════════════════════════════════
 // DESIGN PRINCIPLE:
-//   - tabCache     : single source of truth — tabId → { items, sentIds, loaded }
+//   - tabCache     : per-tab view of history, writable in the legacy mode
 //   - currentTabId : which tab is currently shown in the sidepanel
 //   - Cache key    : `${tabId}:${msgId}` — composite key prevents cross-tab
 //     contamination when two tabs open the same site with identical messageIds.
@@ -17,34 +17,18 @@
 // ═══════════════════════════════════════════════════════════════
 
 // ── Event types the tracker ingests ───────────────────────────────────────────
-// Kept in sync with TRACKED_EVENT_TYPES in contentScript.js and the inline copy
-// inside fetchAndIngestLocalStorage() below.
+// The display order for type facets.
 const TRACKED_EVENT_TYPES = ['track', 'page', 'screen', 'identify', 'group', 'alias'];
-const TRACKED_TYPE_SET = new Set(TRACKED_EVENT_TYPES);
+const eventState = RS_EVENT_STATE;
 
 // ── Per-tab in-memory cache ───────────────────────────────────────────────────
 const tabCache = new Map();
 
 function getTabCache(tabId) {
   if (!tabCache.has(tabId)) {
-    tabCache.set(tabId, {
-      items:    new Map(),
-      sentIds:  new Set(),
-      pinnedIds: new Set(),
-      // requestId → [cacheKey] so an HTTP result can be attributed back to the
-      // events that were in that request's body.
-      reqMap:   new Map(),
-      loaded:   false,
-    });
+    tabCache.set(tabId, eventState.create());
   }
   return tabCache.get(tabId);
-}
-
-// ── Composite cache key: tabId:msgId ─────────────────────────────────────────
-// Ensures events from different tabs are stored separately even if msgIds are
-// identical (same site open in multiple tabs).
-function cacheKey(tabId, msgId) {
-  return `${tabId}:${msgId}`;
 }
 
 // ── Active tab pointer ────────────────────────────────────────────────────────
@@ -62,22 +46,6 @@ let myWindowId = null;
 const tabWindowMap = new Map();
 
 // Runs `fn` only if the tab belongs to this panel's window.
-function ifOwnWindow(tabId, fn) {
-  if (!tabId || tabId < 0 || myWindowId === null) return;
-
-  const known = tabWindowMap.get(tabId);
-  if (known !== undefined) {
-    if (known === myWindowId) fn();
-    return;
-  }
-
-  chrome.tabs.get(tabId, (tab) => {
-    if (chrome.runtime.lastError || !tab) return;
-    tabWindowMap.set(tabId, tab.windowId);
-    if (tab.windowId === myWindowId) fn();
-  });
-}
-
 // Caches every tab currently in this window so the first events don't each
 // pay for a lookup.
 function primeWindowTabs(callback) {
@@ -129,75 +97,6 @@ chrome.storage.local.get(['showJsonViewer', 'enableDebug'], (res) => {
   _debugEnabled   = res.enableDebug === true;
 });
 
-// ── Storage helpers ───────────────────────────────────────────────────────────
-const MAX_ITEMS = 200;
-
-function saveState(tabId) {
-  if (!tabId) return;
-  try {
-    const cache = getTabCache(tabId);
-    // Pinned events survive the MAX_ITEMS cap — the user explicitly kept them.
-    let entries = [...cache.items.entries()].sort((a, b) => {
-      const pa = cache.pinnedIds.has(a[1].msgId || a[0]) ? 1 : 0;
-      const pb = cache.pinnedIds.has(b[1].msgId || b[0]) ? 1 : 0;
-      if (pa !== pb) return pb - pa;
-      return (b[1].timestamp || 0) - (a[1].timestamp || 0);
-    });
-    if (entries.length > MAX_ITEMS) entries = entries.slice(0, MAX_ITEMS);
-
-    const serialItems  = JSON.stringify(entries);
-    const serialSent   = JSON.stringify([...cache.sentIds].slice(-MAX_ITEMS));
-    const serialPinned = JSON.stringify([...cache.pinnedIds].slice(-MAX_ITEMS));
-
-    if ((serialItems.length + serialSent.length) * 2 > 4 * 1024 * 1024) {
-      rsWarn('[RS Panel] saveState: too large, skipping');
-      return;
-    }
-    chrome.storage.local.set({
-      [`allItems_${tabId}`]: serialItems,
-      [`sentIds_${tabId}`]:  serialSent,
-      [`pinned_${tabId}`]:   serialPinned,
-    }, () => {
-      if (chrome.runtime.lastError) rsWarn('[RS Panel] saveState:', chrome.runtime.lastError.message);
-    });
-  } catch(e) { rsWarn('[RS Panel] saveState exception:', e); }
-}
-
-function loadState(tabId, callback) {
-  if (!tabId) { callback(); return; }
-  chrome.storage.local.get(
-    [`allItems_${tabId}`, `sentIds_${tabId}`, `pinned_${tabId}`],
-    (result) => {
-      const cache = getTabCache(tabId);
-      try {
-        if (result[`allItems_${tabId}`]) {
-          const stored = new Map(JSON.parse(result[`allItems_${tabId}`]));
-          // Only accept items whose key belongs to this tab (safety guard)
-          stored.forEach((v, k) => {
-            if (k.startsWith(`${tabId}:`) && !cache.items.has(k)) {
-              cache.items.set(k, v);
-            }
-          });
-        }
-      } catch(e) { rsWarn('[RS Panel] loadState items error:', e); }
-      try {
-        if (result[`sentIds_${tabId}`]) {
-          const stored = new Set(JSON.parse(result[`sentIds_${tabId}`]));
-          stored.forEach(id => cache.sentIds.add(id));
-        }
-      } catch(e) { rsWarn('[RS Panel] loadState sentIds error:', e); }
-      try {
-        if (result[`pinned_${tabId}`]) {
-          const stored = new Set(JSON.parse(result[`pinned_${tabId}`]));
-          stored.forEach(id => cache.pinnedIds.add(id));
-        }
-      } catch(e) { rsWarn('[RS Panel] loadState pinned error:', e); }
-      cache.loaded = true;
-      callback();
-    }
-  );
-}
-
 // ── DOM refs ──────────────────────────────────────────────────────────────────
 const filterInput = document.getElementById('filter-input');
 const clearBtn    = document.getElementById('clear-btn');
@@ -232,8 +131,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // ── Filter ────────────────────────────────────────────────────────────────────
-// Search runs against `data-search`, which holds the event name plus the full
-// serialized payload — so typing a property value (e.g. an order id) matches too.
+// Search runs against the event's indexed fields and properties or traits.
 function applyFilter() {
   const q = filterInput.value.trim().toLowerCase();
   clearBtn.style.display = q ? 'block' : 'none';
@@ -347,166 +245,8 @@ function getCurrentTabId(callback) {
   } catch(e) { callback(null); }
 }
 
-// ── Clear — only the specified tab ───────────────────────────────────────────
-function clearAllItems(tabId) {
-  if (!tabId) return;
-  //console.log(`[RS DEBUG] clearAllItems | tabId=${tabId}`);
-
-  const cache = getTabCache(tabId);
-  cache.items.clear();
-  cache.sentIds.clear();
-  cache.pinnedIds.clear();
-  cache.reqMap.clear();
-  cache.loaded = true;
-
-  chrome.storage.local.remove([`allItems_${tabId}`, `sentIds_${tabId}`, `pinned_${tabId}`]);
-  try { chrome.tabs.sendMessage(tabId, { type: 'clearAll' }, () => chrome.runtime.lastError); } catch(e) {}
-
-  if (tabId === currentTabId) {
-    itemList.innerHTML = '';
-    document.body.classList.add('clear-list');
-    document.body.classList.remove('no-matches');
-    renderChips();
-    //console.log(`[RS DEBUG] clearAllItems: DOM cleared for active tab ${tabId}`);
-  }
-
-  const btn = document.getElementById('clearButton');
-  if (btn) { btn.classList.add('clearing'); setTimeout(() => btn.classList.remove('clearing'), 200); }
-}
-
-// ── CORE: ingest batch events for a specific tab ──────────────────────────────
-function ingestBatchEvents(batchArray, timestamp, targetTabId, requestId) {
-  if (!Array.isArray(batchArray) || !targetTabId || targetTabId < 0) return;
-
-  const cache = getTabCache(targetTabId);
-  let newCount = 0;
-  const keysInRequest = [];
-
-  let sentChanged = false;
-  batchArray.forEach((event) => {
-    if (!event?.messageId) return;
-    if (!TRACKED_TYPE_SET.has(event.type)) return;
-
-    const msgId = event.messageId;
-    const key   = cacheKey(targetTabId, msgId);
-    keysInRequest.push(key);
-
-    if (!cache.sentIds.has(msgId)) {
-      cache.sentIds.add(msgId);
-      sentChanged = true;
-    }
-
-    if (!cache.items.has(key)) {
-      cache.items.set(key, {
-        parsedValue: event,
-        value: JSON.stringify(event),
-        // identify/group/alias carry no event name — fall back to the type
-        originalKey: event.event || event.name || event.type,
-        eventType: event.type || 'unknown',
-        propertiesKey: event.properties || event.traits || null,
-        timestamp: event.originalTimestamp
-          ? new Date(event.originalTimestamp).getTime()
-          : (timestamp || Date.now()),
-        source: 'batch',
-        msgId,
-      });
-      newCount++;
-	} else {
-      // Item already exists — it was seen in localStorage before the batch arrived.
-      // Do NOT change its source to 'batch'; it should only get the SENT badge
-      // (via sentIds above), not the BATCH badge.
-      // BATCH badge is only for events that arrive via network without ever appearing
-      // in localStorage first.
-    }
-  });
-
-  // Remember which events rode in this request so its HTTP result can be
-  // attributed back to them when it arrives.
-  if (requestId && keysInRequest.length) {
-    cache.reqMap.set(requestId, keysInRequest);
-    // Bound the map — results arrive within seconds, stale ids are dead weight
-    if (cache.reqMap.size > 200) {
-      const oldest = cache.reqMap.keys().next().value;
-      cache.reqMap.delete(oldest);
-    }
-  }
-
-  // Save if new items added OR if sentIds changed (badge persistence across reloads)
-  if (newCount > 0 || sentChanged) saveState(targetTabId);
-
-  if (targetTabId === currentTabId) {
-    //console.log(`[RS DEBUG] ingestBatch -> renderAll for active tab ${targetTabId}`);
-    renderAll();
-  }
-}
-
-// ── CORE: apply an HTTP result to the events that were in that request ────────
-function applyBatchResult(targetTabId, requestId, status, ok, error) {
-  if (!targetTabId || targetTabId < 0 || !requestId) return;
-
-  const cache = getTabCache(targetTabId);
-  const keys  = cache.reqMap.get(requestId);
-  if (!keys || !keys.length) return;
-
-  let changed = false;
-  keys.forEach((key) => {
-    const item = cache.items.get(key);
-    if (!item) return;
-    if (item.httpStatus === status && item.httpOk === ok) return;
-    item.httpStatus = status;
-    item.httpOk     = ok === true;
-    item.httpError  = error || null;
-    changed = true;
-  });
-
-  cache.reqMap.delete(requestId);
-
-  if (!changed) return;
-  saveState(targetTabId);
-  if (targetTabId === currentTabId) renderAll();
-}
-
-// ── CORE: ingest localStorage items — ONLY for the active tab ─────────────────
-// localStorage is shared across all tabs of the same origin, so we must NEVER
-// call this for a background tab. Doing so would inject the same-origin events
-// into an unrelated tab's cache, making every tab look identical.
-function ingestLocalStorageItems(itemsObj, targetTabId) {
-  if (!itemsObj || typeof itemsObj !== 'object') return;
-  if (!targetTabId || targetTabId < 0) return;
-
-  // Hard guard: only ingest localStorage data for the currently active tab.
-  // Background-tab localStorage messages are silently dropped.
-  if (targetTabId !== currentTabId) {
-    rsLog(`[RS Panel] ingestLocalStorage: dropping for background tab ${targetTabId} (current=${currentTabId})`);
-    return;
-  }
-
-  const cache = getTabCache(targetTabId);
-  let changed = false;
-
-  Object.entries(itemsObj).forEach(([msgId, data]) => {
-    const key = cacheKey(targetTabId, msgId);
-
-    if (!cache.items.has(key)) {
-      cache.items.set(key, {
-        parsedValue: data.parsedValue,
-        value: data.value,
-        originalKey: data.originalKey || msgId,
-        eventType: data.eventType || data.parsedValue?.type || 'unknown',
-        propertiesKey: data.propertiesKey || null,
-        timestamp: data.timestamp || Date.now(),
-        source: 'localStorage',
-        msgId,
-      });
-      changed = true;
-    }
-  });
-
-  if (changed) {
-    //console.log(`[RS DEBUG] ingestLocalStorage | tabId=${targetTabId} | total=${cache.items.size}`);
-    saveState(targetTabId);
-    renderAll();
-  }
+function scheduleRender(force) {
+  renderAll(force);
 }
 
 // ── Render — reads exclusively from the active tab's cache ────────────────────
@@ -567,14 +307,9 @@ function renderAll(force) {
         refreshRow(el, data, sentIds, pinnedIds);
       } else {
         const el = buildRow(key, data, sentIds, pinnedIds);
-        el.classList.add('new-item');
-        // Keep pinned rows at the top by anchoring new arrivals below them
         const anchor = itemList.querySelector('.item:not(.pinned-item)') || null;
         itemList.insertBefore(el, anchor);
-        setTimeout(() => {
-          el.classList.add('transition-complete');
-          setTimeout(() => el.classList.remove('new-item', 'transition-complete'), 300);
-        }, 3000);
+        animateRow(el);
       }
     });
     // Remove DOM nodes no longer present in cache (tab cleared or switched)
@@ -600,6 +335,14 @@ function renderAll(force) {
   applyFilter();
 }
 
+function animateRow(row) {
+  row.classList.add('new-item');
+  setTimeout(() => {
+    row.classList.add('transition-complete');
+    setTimeout(() => row.classList.remove('new-item', 'transition-complete'), 300);
+  }, 3000);
+}
+
 // Creates a row and stamps the attributes the filter reads.
 function buildRow(key, data, sentIds, pinnedIds) {
   const isSent   = sentIds.has(data.msgId || key);
@@ -617,14 +360,18 @@ function flattenForSearch(value, out, depth) {
   if (value === null || value === undefined) return;
 
   if (Array.isArray(value)) {
-    value.forEach(v => flattenForSearch(v, out, depth + 1));
+    for (const entry of value) {
+      if (out.length > 120) break;
+      flattenForSearch(entry, out, depth + 1);
+    }
     return;
   }
   if (typeof value === 'object') {
-    Object.entries(value).forEach(([k, v]) => {
-      out.push(k);
-      flattenForSearch(v, out, depth + 1);
-    });
+    for (const [key, entry] of Object.entries(value)) {
+      if (out.length > 120) break;
+      out.push(key);
+      flattenForSearch(entry, out, depth + 1);
+    }
     return;
   }
   out.push(String(value));
@@ -665,6 +412,7 @@ function stampFilterAttrs(el, data) {
   el.setAttribute('data-search', index);
   el.setAttribute('data-type', data.eventType || 'unknown');
   el.setAttribute('data-failed', data.httpOk === false ? '1' : '0');
+  el.rsSearchKey = [data.originalKey, data.eventType, data.ownership];
 }
 
 // Updates an already-rendered row without rebuilding it.
@@ -682,6 +430,9 @@ function refreshRow(el, data, sentIds, pinnedIds) {
   if (data.source === 'batch' && !el.classList.contains('batch-item')) {
     el.classList.add('batch-item');
     if (bc && !bc.querySelector('.batch-badge')) bc.appendChild(createBatchBadge());
+  } else if (data.source !== 'batch' && el.classList.contains('batch-item')) {
+    el.classList.remove('batch-item');
+    bc?.querySelector('.batch-badge')?.remove();
   }
 
   el.classList.toggle('pinned-item', isPinned);
@@ -691,26 +442,25 @@ function refreshRow(el, data, sentIds, pinnedIds) {
     pinBtn.title = isPinned ? 'Unpin event' : 'Pin event';
   }
 
-  // HTTP result badge — added once the response for its batch lands
-  if (bc && data.httpStatus !== undefined) {
-    const existing = bc.querySelector('.http-badge');
+  const badge = bc?.querySelector('.http-badge');
+  if (data.httpStatus === undefined) {
+    badge?.remove();
+  } else if (bc) {
     const fresh = createHttpBadge(data);
-    if (existing) existing.replaceWith(fresh);
+    if (badge) badge.replaceWith(fresh);
     else bc.appendChild(fresh);
-    el.classList.toggle('failed-item', data.httpOk === false);
   }
+  el.classList.toggle('failed-item', data.httpOk === false);
 
-  stampFilterAttrs(el, data);
-}
-
-// ── Pin toggle ────────────────────────────────────────────────────────────────
-function togglePin(msgId) {
-  if (!currentTabId || !msgId) return;
-  const cache = getTabCache(currentTabId);
-  if (cache.pinnedIds.has(msgId)) cache.pinnedIds.delete(msgId);
-  else cache.pinnedIds.add(msgId);
-  saveState(currentTabId);
-  renderAll(true); // sort order changed — full rebuild
+  const searchKey = [data.originalKey, data.eventType, data.ownership];
+  const contentChanged = searchKey.some((part, i) => part !== el.rsSearchKey?.[i]);
+  {
+    stampFilterAttrs(el, data);
+    if (contentChanged) el.rsUpdateDetails(data);
+    el.querySelector('.subtitle').textContent = data.originalKey || key;
+    if (data.ownership === 'unknown') el.title = 'Queue entry from shared storage. Originating tab is unknown.';
+    else el.removeAttribute('title');
+  }
 }
 
 // ── Switch tab ────────────────────────────────────────────────────────────────
@@ -745,12 +495,7 @@ function switchToTab(newTabId) {
     fetchAndIngestLocalStorage(newTabId);
   };
 
-  if (cache.loaded) {
-    showCached();
-  } else {
-    //console.log(`[RS DEBUG] switchToTab: loading from storage for tab ${newTabId}`);
-    loadState(newTabId, showCached);
-  }
+  loadState(newTabId, showCached);
 }
 
 // ── Fetch localStorage from a live tab ───────────────────────────────────────
@@ -771,10 +516,11 @@ function fetchAndIngestLocalStorage(tabId) {
     if (!tab?.url) return;
     if (['chrome://', 'chrome-extension://', 'about:'].some(p => tab.url.startsWith(p))) return;
 
+    const requestedAt = Date.now();
     // Ask the content script first. It tracks which events THIS document wrote,
     // so events queued by another window on the same origin are excluded.
     // A raw scan of localStorage cannot make that distinction.
-    chrome.tabs.sendMessage(tabId, { type: 'getItems' }, (resp) => {
+    chrome.tabs.sendMessage(tabId, { type: 'getItems' }, { frameId: 0 }, (resp) => {
       if (chrome.runtime.lastError || !resp || !resp.items) {
         // No content script in this tab (injected before install, restricted
         // page, …) — fall back to scanning, accepting that a shared-origin
@@ -784,7 +530,7 @@ function fetchAndIngestLocalStorage(tabId) {
         return;
       }
       if (Object.keys(resp.items).length > 0) {
-        ingestLocalStorageItems(resp.items, tabId);
+        ingestLocalStorageItems(resp.items, tabId, requestedAt);
       }
     });
   });
@@ -792,115 +538,27 @@ function fetchAndIngestLocalStorage(tabId) {
 
 // Fallback path: read the tab's localStorage directly via scripting injection.
 // Used only when the content script is not answering.
-function scanLocalStorageDirect(tabId) {
-  chrome.tabs.get(tabId, (tab) => {
-    if (chrome.runtime.lastError) return;
-    if (!tab?.url) return;
-    if (['chrome://', 'chrome-extension://', 'about:'].some(p => tab.url.startsWith(p))) return;
-
-    // Load key patterns from global settings, then inject + execute in page
-    chrome.storage.local.get(['patternRudder', 'patternQueue', 'customLsPatterns'], (pats) => {
-      const patternRudder = pats.patternRudder !== false;
-      const patternQueue  = pats.patternQueue  !== false;
-      const customRules   = Array.isArray(pats.customLsPatterns) ? pats.customLsPatterns : [];
-
-      // First inject pattern config as globals, then read localStorage
-      chrome.scripting.executeScript({
-        target: { tabId },
-        func: function setRsPatterns(r, q, rules) {
-          window.__rsPatternRudder = r;
-          window.__rsPatternQueue  = q;
-          window.__rsCustomRules   = rules;
-        },
-        args: [patternRudder, patternQueue, customRules],
-      }, () => {
-        if (chrome.runtime.lastError) return;
-
-        chrome.scripting.executeScript({
-          target: { tabId },
-          args: [TRACKED_EVENT_TYPES],
-          func: function safeGetLocalStorage(trackedTypes) {
-            try {
-              const items = {};
-              if (!localStorage) return items;
-
-              const typeSet   = new Set(trackedTypes);
-              const useRudder = window.__rsPatternRudder !== false;
-              const useQueue  = window.__rsPatternQueue  !== false;
-              const rules     = Array.isArray(window.__rsCustomRules) ? window.__rsCustomRules : [];
-
-              function keyMatches(key) {
-                if (useRudder && key.startsWith('rudder_') && key.endsWith('.batchQueue')) return true;
-                if (useQueue  && key.startsWith('queue.')) return true;
-                for (const rule of rules) {
-                  if (!rule.prefix) continue;
-                  if (key.startsWith(rule.prefix) && (!rule.suffix || key.endsWith(rule.suffix))) return true;
-                }
-                return false;
-              }
-
-              function addEvent(ev) {
-                if (!ev || typeof ev !== 'object' || !ev.messageId) return;
-                if (!typeSet.has(ev.type)) return;
-                items[ev.messageId] = {
-                  value:         JSON.stringify(ev),
-                  parsedValue:   ev,
-                  originalKey:   ev.event || ev.name || ev.type || ev.messageId,
-                  eventType:     ev.type || 'unknown',
-                  propertiesKey: ev.properties || ev.traits || null,
-                  timestamp:     Date.now(),
-                  source:        'localStorage',
-                  msgId:         ev.messageId,
-                };
-              }
-
-              function parseValue(raw) {
-                try {
-                  let parsed = JSON.parse(raw);
-                  if (typeof parsed === 'string') parsed = JSON.parse(parsed);
-
-                  // Unwrap a single element: handles SDK v3 wrapper, thin wrapper, direct event
-                  // el.event can be a STRING (event name) in direct events — check typeof first
-                  function unwrap(el) {
-                    if (!el || typeof el !== 'object') return null;
-                    if (el.item?.event && typeof el.item.event === 'object') return el.item.event;
-                    if (el.event       && typeof el.event       === 'object') return el.event;
-                    if (el.messageId) return el;
-                    return null;
-                  }
-
-                  if (Array.isArray(parsed)) {
-                    parsed.forEach(el => addEvent(unwrap(el)));
-                  } else if (typeof parsed === 'object' && parsed !== null) {
-                    for (const j in parsed) {
-                      addEvent(unwrap(parsed[j]));
-                    }
-                  }
-                } catch(e) {}
-              }
-
-              for (let i = 0; i < localStorage.length; i++) {
-                try {
-                  const key = localStorage.key(i);
-                  if (!key || !keyMatches(key)) continue;
-                  const raw = localStorage.getItem(key);
-                  if (!raw) continue;
-                  parseValue(raw);
-                } catch(e) { continue; }
-              }
-              return items;
-            } catch(e) { return {}; }
-          },
-        }, (results) => {
-          if (chrome.runtime.lastError) return;
-          const data = results?.[0]?.result;
-          if (data && Object.keys(data).length > 0) {
-            ingestLocalStorageItems(data, tabId);
-          }
-        });
-      });
+async function scanLocalStorageDirect(tabId) {
+  const timestamp = Date.now();
+  try {
+    const settings = await chrome.storage.local.get(['patternRudder', 'patternQueue', 'customLsPatterns']);
+    const patterns = {
+      patternRudder: settings.patternRudder !== false,
+      patternQueue: settings.patternQueue !== false,
+      customRules: Array.isArray(settings.customLsPatterns) ? settings.customLsPatterns : [],
+    };
+    const target = { tabId };
+    const [injected] = await chrome.scripting.executeScript({ target, files: ['queue-parser.js'] });
+    if (tabId !== currentTabId) return;
+    const [frame] = await chrome.scripting.executeScript({
+      target: injected?.documentId ? { tabId, documentIds: [injected.documentId] } : target,
+      args: [patterns],
+      func: rules => globalThis.RS_QUEUE.scanUnattributed(localStorage, rules),
     });
-  });
+    ingestLocalStorageItems(frame?.result, tabId, timestamp);
+  } catch (error) {
+    rsWarn('[RS Panel] Direct queue scan unavailable:', error);
+  }
 }
 
 // ── DOM helpers ───────────────────────────────────────────────────────────────
@@ -925,42 +583,38 @@ function detectType(value) {
   return 'unknown';
 }
 
-function renderValueSpan(value, addQuotes = true) {
-  const parsed = parseValue(value);
-  const type = detectType(parsed);
-  let display, cssClass = JSON_CLASSES[type];
-  switch (type) {
-    case 'string':  display = addQuotes ? `"${String(parsed)}"` : String(parsed); break;
-    case 'null':    display = 'null'; break;
-    case 'boolean':
-      display = parsed;
-      cssClass = parsed === true ? 'json-boolean-true' : 'json-boolean-false';
-      break;
-    default: display = parsed;
-  }
-  return `<span class="${cssClass}">${display}</span>`;
+function renderValueSpan(value, quotes = true) {
+  const original = parseValue(value);
+  const type = detectType(original);
+  const span = document.createElement('span');
+  span.className = type === 'boolean' ? 'json-boolean-' + original : JSON_CLASSES[type] || '';
+  span.textContent = type === 'string' && !quotes ? original : JSON.stringify(original);
+  return span;
 }
 
-function prettyPrintJson(obj, indent = 0) {
-  const ind = ' '.repeat(indent * 3);
-  const type = detectType(obj);
-  if (['int','float','boolean','null','string'].includes(type)) return renderValueSpan(obj);
-  if (type === 'array') {
-    let h = '[<br>';
-    obj.forEach((item, i) => {
-      h += ind + '   ' + prettyPrintJson(item, indent + 1) + (i < obj.length - 1 ? ',' : '') + '<br>';
-    });
-    return h + ind + ']';
+function prettyPrintJson(value, indent = 0) {
+  const type = detectType(value);
+  if (type !== 'array' && type !== 'object') return renderValueSpan(value);
+  const fragment = document.createDocumentFragment();
+  const isArray = type === 'array';
+  const entries = Object.entries(value);
+  if (!entries.length) {
+    fragment.append(isArray ? '[]' : '{}');
+    return fragment;
   }
-  if (type === 'object') {
-    let h = '{<br>';
-    const entries = Object.entries(obj);
-    entries.forEach(([k, v], i) => {
-      h += ind + `   <span class="json-key">${k}</span>: ` + prettyPrintJson(v, indent + 1) + (i < entries.length - 1 ? ',' : '') + '<br>';
-    });
-    return h + ind + '}';
-  }
-  return '';
+  fragment.append(isArray ? '[\n' : '{\n');
+  entries.forEach(([key, entry], index) => {
+    fragment.append(' '.repeat((indent + 1) * 3));
+    if (!isArray) {
+      const name = document.createElement('span');
+      name.className = 'json-key';
+      name.textContent = JSON.stringify(key);
+      fragment.append(name, ': ');
+    }
+    fragment.append(prettyPrintJson(entry, indent + 1), index === entries.length - 1 ? '\n' : ',\n');
+  });
+  fragment.append(' '.repeat(indent * 3), isArray ? ']' : '}');
+  return fragment;
 }
 
 function createSentBadge() {
@@ -991,6 +645,7 @@ function createHttpBadge(data) {
   const ok = data.httpOk === true;
   b.className = 'http-badge ' + (ok ? 'http-ok' : 'http-fail');
   b.textContent = data.httpStatus ? String(data.httpStatus) : 'ERR';
+  b.dataset.outcome = JSON.stringify([data.httpStatus, data.httpOk, data.httpError]);
   b.title = ok
     ? `Delivered — HTTP ${data.httpStatus}`
     : `Failed — ${data.httpError || 'HTTP ' + data.httpStatus}`;
@@ -1028,9 +683,9 @@ function createTableFromJson(json) {
     const kc = document.createElement('td'); kc.textContent = k; row.appendChild(kc);
     const vc = document.createElement('td');
     const type = detectType(v);
-    vc.innerHTML = ['int','float','boolean','null','string'].includes(type)
+    vc.appendChild(['int','float','boolean','null','string'].includes(type)
       ? renderValueSpan(v, false)
-      : prettyPrintJson(v);
+      : prettyPrintJson(v));
     row.appendChild(vc);
     tbody.appendChild(row);
   });
@@ -1069,6 +724,7 @@ function createItemElement(key, data, isSent, isPinned) {
   const itemDiv = document.createElement('div');
   itemDiv.className = 'item';
   itemDiv.setAttribute('data-key', key);
+  if (data.ownership === 'unknown') itemDiv.title = 'Queue entry from shared storage. Originating tab is unknown.';
   if (isSent) itemDiv.classList.add('sent-item');
   if (data.source === 'batch') itemDiv.classList.add('batch-item');
   if (isPinned) itemDiv.classList.add('pinned-item');
@@ -1117,24 +773,38 @@ function createItemElement(key, data, isSent, isPinned) {
 
   const propertiesDiv = document.createElement('div');
   propertiesDiv.className = 'properties-value';
-  try { if (data.propertiesKey) propertiesDiv.appendChild(createTableFromJson(data.propertiesKey)); } catch(e) {}
-
   const insideValueContainer = document.createElement('div');
   insideValueContainer.className = 'inside-value-container';
-  if (!_showJsonViewer) insideValueContainer.style.display = 'none';
+  insideValueContainer.hidden = !_showJsonViewer;
+  valueContainer.append(propertiesDiv, insideValueContainer);
 
-  const valueDiv = document.createElement('pre');
-  valueDiv.className = 'value';
-  try {
-    valueDiv.innerHTML = data.parsedValue
-      ? prettyPrintJson(data.parsedValue)
-      : (data.value || 'No value available');
-  } catch(e) { valueDiv.textContent = data.value || 'Error displaying value'; }
-
-  insideValueContainer.appendChild(createCopyButton(data.parsedValue || {}));
-  insideValueContainer.appendChild(valueDiv);
-  valueContainer.appendChild(propertiesDiv);
-  valueContainer.appendChild(insideValueContainer);
+  let tableReady = false;
+  let jsonReady = false;
+  itemDiv.rsUpdateDetails = replacement => {
+    data = replacement;
+    tableReady = false;
+    jsonReady = false;
+    propertiesDiv.replaceChildren();
+    insideValueContainer.replaceChildren();
+    itemDiv.rsRenderDetails();
+  };
+  itemDiv.rsRenderDetails = () => {
+    if (!tableReady) {
+      const properties = data.propertiesKey || data.parsedValue?.properties || data.parsedValue?.traits;
+      if (properties && typeof properties === 'object') propertiesDiv.appendChild(createTableFromJson(properties));
+      tableReady = true;
+    }
+    if (jsonReady) return;
+    const valueDiv = document.createElement('pre');
+    valueDiv.className = 'value';
+    try {
+      if (data.parsedValue) valueDiv.appendChild(prettyPrintJson(data.parsedValue));
+      else valueDiv.textContent = data.value || 'No value available';
+    } catch { valueDiv.textContent = data.value || 'Error displaying value'; }
+    insideValueContainer.append(createCopyButton(data.parsedValue ?? data.value ?? {}), valueDiv);
+    jsonReady = true;
+  };
+  itemDiv.rsRenderDetails();
   headerDiv.appendChild(keyContainer);
   headerDiv.appendChild(pinBtn);
   headerDiv.appendChild(toggleIcon);
@@ -1143,17 +813,22 @@ function createItemElement(key, data, isSent, isPinned) {
 
   headerDiv.addEventListener('click', () => {
     toggleIcon.classList.toggle('collapsed');
-    valueContainer.classList.toggle('expanded');
+    if (valueContainer.classList.toggle('expanded')) itemDiv.rsRenderDetails();
   });
   return itemDiv;
 }
 
 // ── Settings change listener ──────────────────────────────────────────────────
-chrome.storage.onChanged.addListener((changes) => {
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  onPanelHistoryChanged(changes);
   if (changes.showJsonViewer) {
     _showJsonViewer = changes.showJsonViewer.newValue !== false;
     document.querySelectorAll('.inside-value-container').forEach(el => {
-      el.style.display = _showJsonViewer ? '' : 'none';
+      el.hidden = !_showJsonViewer;
+      if (_showJsonViewer && el.parentElement.classList.contains('expanded')) {
+        el.closest('.item')?.rsRenderDetails();
+      }
     });
   }
   if (changes.enableDebug) _debugEnabled = changes.enableDebug.newValue === true;
@@ -1229,49 +904,7 @@ document.addEventListener('DOMContentLoaded', function() {
       }
     });
 
-    // ── Message listener ──────────────────────────────────────────────────
-    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      if (message.type !== 'updatePopup' && message.type !== 'batchResult') return true;
-
-      const msgTabId = message.tabId;
-
-      // Drop messages with invalid tabId — never fall back to currentTabId
-      if (!msgTabId || msgTabId < 0) {
-        rsWarn('[RS Panel] message with invalid tabId, DROPPING', msgTabId);
-        if (sendResponse) sendResponse({ received: false });
-        return true;
-      }
-
-      // Broadcasts reach the panel in EVERY browser window. Only the panel that
-      // owns this tab's window may ingest it, otherwise the same events land in
-      // two panels and both write the same tab's storage.
-      if (message.type === 'batchResult') {
-        ifOwnWindow(msgTabId, () => {
-          applyBatchResult(msgTabId, message.requestId, message.status, message.ok, message.error);
-        });
-        if (sendResponse) sendResponse({ received: true });
-        return true;
-      }
-
-      //console.log(`[RS DEBUG] updatePopup | src=${message.source} | msgTabId=${msgTabId} | currentTabId=${currentTabId} | isActive=${msgTabId === currentTabId}`);
-
-      if (message.source === 'network' && Array.isArray(message.data)) {
-        // Network (batch) events are ingested for background tabs too — but only
-        // background tabs of THIS window, so the data is ready on tab switch.
-        ifOwnWindow(msgTabId, () => {
-          ingestBatchEvents(message.data, message.timestamp, msgTabId, message.requestId);
-        });
-      } else if (message.source === 'localStorage' && message.data) {
-        // localStorage events are only accepted for the active tab (guard is inside
-        // ingestLocalStorageItems) to prevent same-origin bleed.
-        ifOwnWindow(msgTabId, () => {
-          ingestLocalStorageItems(message.data, msgTabId);
-        });
-      }
-
-      if (sendResponse) sendResponse({ received: true });
-      return true;
-    });
+    installPanelHistory();
 
     // ── Tab switch ────────────────────────────────────────────────────────
     // onActivated fires for EVERY window. The event carries its own windowId,

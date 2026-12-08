@@ -9,7 +9,7 @@ A Chrome extension for monitoring, capturing, and displaying **RudderStack analy
 ### Event Capture
 - Intercepts **fetch**, **XMLHttpRequest**, and **sendBeacon** calls whose URL matches a configurable pattern (default: `/beacon/v1/batch`)
 - Handles both `fetch(url, { method, body })` and `fetch(new Request(...))` call styles
-- Falls back to **Chrome webRequest API** for tabs where the content script is not yet connected
+- Uses **Chrome webRequest API** as a second capture path for readable JSON request bodies, including when a connected tab's page hook misses the request
 - Reads queued events directly from **localStorage** using configurable key patterns
 - Monitors localStorage in real time by patching `setItem` / `removeItem` / `clear` in page context
 - Captures all RudderStack spec types: `track`, `page`, `screen`, `identify`, `group`, `alias`
@@ -20,7 +20,7 @@ A Chrome extension for monitoring, capturing, and displaying **RudderStack analy
 - **HTTP badge** on each event showing the response code (`200`, `400`, `500`, …)
 - Failed events get a red accent bar and a `ERR`/status badge; hover for the error detail
 - Network errors and aborted requests are reported as status `0`
-- `sendBeacon` has no HTTP response by design — only a rejected payload is reported
+- The page's `sendBeacon` API reports whether Chrome accepted the payload for sending. The extension also shows the HTTP response when `webRequest` can observe it
 
 ### Display
 - **Side panel** (primary UI) — opens with a single toolbar click; stays open across page navigations
@@ -42,18 +42,17 @@ A Chrome extension for monitoring, capturing, and displaying **RudderStack analy
 
 ### Tab & Window Isolation
 - Each browser tab maintains its own independent event cache
-- localStorage events are only ingested for the **currently active tab** to prevent same-origin bleed across tabs
-- **Event ownership.** localStorage is shared by every tab and window on an origin, so re-reading it cannot tell "this page wrote it" from "another window wrote it and we can now see it". The extension therefore claims an event only when *this document's* patched `setItem` wrote it. The claim list is mirrored into `sessionStorage`, which is scoped to a single tab — so a tab reload recovers its own still-queued events, while a newly opened window starts empty and never adopts another window's backlog
+- **Event ownership.** localStorage is shared by every tab and window on an origin. The extension compares the queue before and after the document calls `setItem` and claims the newly added event IDs. It keys the saved claims by Chrome tab ID in `sessionStorage` so reloads can recover their own queue entries
 - The cross-document `storage` event is deliberately not used: by spec it fires only in documents *other* than the writer, so it delivers exactly the events that must not be attributed locally
-- The panel asks the content script for events rather than scanning localStorage itself, since only the content script knows what the document owns
+- The panel asks the content script for owned entries. If the script is unavailable and a direct scan succeeds, the row tooltip identifies its origin as unknown
 - Network batch events are always attributed to the correct tab via a verified `tabId`
 - Chrome creates **one side panel document per browser window**, but `chrome.tabs` events and `chrome.runtime` broadcasts are global. Each panel records its own `windowId` at startup and ignores tab activity and events belonging to any other window — so the same site open in two separate windows stays separated
 - A tab dragged between windows is handed over via `onAttached` / `onDetached`; the panel that lost it re-points at its own active tab
 - Persisted storage is cleaned up by the service worker on tab close — it is a single instance and sees every window, unlike the panels
 
 ### Persistence
-- Per-tab event list, sent-ID set, and pinned-ID set are saved to `chrome.storage.local` (keyed by `tabId`) and restored when the panel is reopened
-- A maximum of 200 events per tab is retained to stay within storage limits
+- The service worker saves events, pins, and pending HTTP associations per tab in `chrome.storage.local`. Capture continues with the panel closed
+- Retention favors pinned events and keeps up to 200 rows per tab within a byte budget
 
 ### Settings
 Accessible via the ⚙ button in the side panel or from `chrome://extensions`:
@@ -82,29 +81,16 @@ Accessible via the ⚙ button in the side panel or from `chrome://extensions`:
 │       └──────────┬─────────────┘                     │
 │            CustomEvent                               │
 └─────────────────────────────────────────────────────┘
-          │ window.__rs_batch_captured
-          │ window.__rs_batch_result
-          │ rudderstack_storage_changed
+          │ CustomEvents
           ▼
-┌─────────────────────────┐
-│    contentScript.js     │  chrome.runtime port
-│  • pattern management   │ ──────────────────────►
-│  • localStorage polling │                         │
-│  • batch relay          │                         ▼
-└─────────────────────────┘             ┌──────────────────────┐
-                                        │    background.js     │
-chrome.webRequest (fallback) ──────────►│  • connection map    │
-                                        │  • webRequest guard  │
-                                        │  • pattern broadcast │
-                                        └──────────┬───────────┘
-                                                   │ chrome.runtime.sendMessage
-                                                   ▼
-                                        ┌──────────────────────┐
-                                        │  sidepanel / popup   │
-                                        │  popup.js            │
-                                        │  • per-tab cache     │
-                                        │  • render / filter   │
-                                        └──────────────────────┘
+    contentScript.js ── runtime port ───► background.js ◄── chrome.webRequest
+    Queue ownership and batching         Deduplication and per-tab event state
+                                                 │
+                                                 ▼
+                                          chrome.storage.local
+                                                 │ read + change notifications
+                                                 ▼
+                                          side panel / popup
 ```
 
 ### Key Files
@@ -112,19 +98,23 @@ chrome.webRequest (fallback) ──────────►│  • connectio
 | File | Role |
 |---|---|
 | `manifest.json` | MV3 manifest — permissions, content scripts, side panel config |
-| `background.js` | Service worker — port management, webRequest fallback, pattern broadcast |
+| `background.js` | Service worker — capture, request deduplication, and per-tab history |
 | `contentScript.js` | Injected into every page — coordinates interceptor, localStorage monitor, and port relay |
 | `interceptor.js` | Injected into page context — patches `fetch`, `XHR`, `sendBeacon` |
 | `storage-monitor.js` | Injected into page context — patches `localStorage` write methods |
-| `popup.js` | Shared UI logic for both popup and side panel — cache, render, tab switching |
+| `popup.js` | Shared UI logic for both popup and side panel — history display, filtering, and tab switching |
+| `event-state.js` / `queue-parser.js` | Shared event state and queue decoding |
+| `delivery-state.js` | Page and browser request outcomes |
 | `sidepanel.html` / `popup.html` | UI shells |
-| `sidepanel-init.js` | Side panel extras — settings button, live stats updater |
+| `sidepanel-init.js` | Side panel settings button |
 | `settings.html` / `settings.js` | Options page |
 | `style.css` / `settings-style.css` | Design system — tokens, dark mode, component styles |
 
 ---
 
 ## Installation
+
+Requires Chrome 116 or later.
 
 1. Clone this repository:
    ```bash
@@ -143,7 +133,7 @@ chrome.webRequest (fallback) ──────────►│  • connectio
 2. Click the **RS·Tracker** toolbar icon to open the side panel.
 3. Interact with the page — events appear in real time as they are queued or dispatched.
 4. Click any event row to expand the **properties table** and **JSON viewer**.
-5. Use the **filter bar** to search by event name *or* by any value inside the payload.
+5. Use the **filter bar** to search by event name, type, IDs, properties, or traits.
 6. Use the **facet chips** to narrow to one event type, or to show only failed deliveries.
 7. Click the **pin** icon on a row to keep that event at the top while you keep testing.
 8. Click **Clear** to wipe the list for the current tab.
@@ -165,14 +155,24 @@ chrome.webRequest (fallback) ──────────►│  • connectio
 
 ## Known Limitations
 
-- **Popup only updates while open.** The side panel is the recommended UI — it stays alive across navigations. The popup misses events that arrive while it is closed.
-- **Events queued before the extension was watching.** Ownership is established by the patched `setItem`, which is installed at `document_start`. Events written to localStorage before that — for instance if the extension is installed or reloaded while a page is already open — are not claimed by any tab and will not be listed until the SDK rewrites the queue. Reloading the page fixes it.
+- **Events queued before capture started.** Queue ownership requires observing the write. Reload the page after installing or reloading the extension to capture future writes from the start of the document.
 - **`FormData` bodies.** `sendBeacon` and `fetch` calls that send `FormData` cannot be read by the interceptor.
-- **No HTTP status on the fallback path.** Events captured through the `webRequest` fallback (tabs where the content script never connected) carry no delivery status, since that path only sees the request, not the response.
-- **`sendBeacon` reports no status code.** The browser exposes only whether the payload was accepted for delivery, not the server's response.
+- **Delivery status depends on visibility.** When only the page hook sees an accepted beacon, the HTTP status stays unknown. The displayed HTTP code describes the ingestion request.
 - **localStorage-only events have no status** until the SDK actually flushes them in a batch.
 
 ---
+
+## Revert an individual optimization
+
+Use `git log --oneline` to find the corresponding commit. Run `git revert <commit>`, reload the unpacked extension, and reload the monitored pages. The shared wiring commit stays in place when reverting individual fixes.
+
+- Make network observation early and loss-tolerant
+- Attribute queued events to their originating tab
+- Correlate delivery outcomes by request attempt
+- Persist per-tab event history in the service worker
+- Batch queue updates and render event details on demand
+
+Run the regression checks with `node --test tests/*.test.cjs` on Node.js 24.
 
 ## Contributing
 

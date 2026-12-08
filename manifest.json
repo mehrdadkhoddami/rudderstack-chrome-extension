@@ -17,19 +17,46 @@
   ],
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["contentScript.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "queue-parser.js",
+        "queue-ownership.js",
+        "queue-updates.js",
+        "network-page.js",
+        "contentScript.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "interceptor.js",
+        "storage-monitor.js"
+      ],
+      "world": "MAIN",
       "run_at": "document_start"
     }
   ],
-  "web_accessible_resources": [{
-    "resources": ["interceptor.js", "storage-monitor.js"],
-    "matches": ["<all_urls>"]
-  }],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "interceptor.js",
+        "storage-monitor.js"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
+  "minimum_chrome_version": "116",
   "action": {
     "default_title": "Open side panel"
   },
