@@ -126,7 +126,7 @@ let activeEventOption = -1;
 let propertyFilter = null;
 let suggestionSource;
 let suggestedNames;
-let refreshCardScroll;
+let hidePropertyTooltip;
 
 const JSON_CLASSES = {
   int: 'json-int', float: 'json-float', boolean: 'json-boolean',
@@ -154,6 +154,7 @@ function applyFilter() {
     const matchesProperties = el.rsFilterProperties(propertyFilter);
     const show = matchesText && matchesType && matchesStatus && matchesProperties;
 
+    if (!show && !el.classList.contains('hidden')) hidePropertyTooltip?.(el);
     el.classList.toggle('hidden', !show);
     if (show) visible++;
   }
@@ -170,7 +171,6 @@ function applyFilter() {
   }
   if (eventSuggestionsRequested) updateEventSuggestions();
   if (!propertyForm.hidden) updatePropertySuggestions();
-  refreshCardScroll?.();
 }
 
 function highlightEventOption(index) {
@@ -431,6 +431,7 @@ function scheduleRender() {
 // `force` rebuilds the whole list; used when the sort order changes (pinning).
 function renderAll() {
   if (!currentTabId) {
+    hidePropertyTooltip?.();
     itemList.innerHTML = '';
     document.body.classList.add('clear-list');
     renderChips();
@@ -465,9 +466,15 @@ function renderAll() {
         animateRow(row);
       }
       const atIndex = itemList.children[index] || null;
-      if (atIndex !== row) itemList.insertBefore(row, atIndex);
+      if (atIndex !== row) {
+        hidePropertyTooltip?.(row);
+        itemList.insertBefore(row, atIndex);
+      }
     }
-    domMap.forEach(row => row.remove());
+    domMap.forEach(row => {
+      hidePropertyTooltip?.(row);
+      row.remove();
+    });
   } else if (domMap.size === 0) {
     // Fresh render — already in display order
     const frag = document.createDocumentFragment();
@@ -629,6 +636,7 @@ function switchToTab(newTabId) {
   currentTabId = newTabId;
 
   // Wipe DOM — no items from the previous tab should remain visible
+  hidePropertyTooltip?.();
   itemList.innerHTML = '';
   document.body.classList.add('clear-list');
   applyFilter();
@@ -826,14 +834,13 @@ function createPropertiesTable(entries, filtered) {
   const tbody = document.createElement('tbody');
   for (const [k, v] of [...entries].sort((a, b) => a[0].localeCompare(b[0]))) {
     const row = document.createElement('tr');
-    const kc = document.createElement('td'); kc.textContent = k; row.appendChild(kc);
+    row.rsPropertyValue = v;
+    const kc = document.createElement('td');
+    kc.textContent = k;
     const vc = document.createElement('td');
-    const type = detectType(v);
-    vc.appendChild(['int','float','boolean','null','string'].includes(type)
-      ? renderValueSpan(v, false)
-      : prettyPrintJson(v));
+    vc.appendChild(renderValueSpan(v, false));
     addPropertyCopy(kc, k, v);
-    row.appendChild(vc);
+    row.append(kc, vc);
     tbody.appendChild(row);
   }
   table.appendChild(tbody);
@@ -920,7 +927,14 @@ function createItemElement(key, data, isSent, isPinned) {
 
   const valueContainer = document.createElement('div');
   valueContainer.className = 'value-container';
+  valueContainer.tabIndex = 0;
+  valueContainer.setAttribute('role', 'region');
+  valueContainer.setAttribute('aria-label', 'Event details');
   valueContainer.inert = true;
+  const layout = document.createElement('div');
+  layout.className = 'value-layout';
+  const content = document.createElement('div');
+  content.className = 'value-content';
 
   const detailsToggle = document.createElement('button');
   detailsToggle.type = 'button';
@@ -930,7 +944,9 @@ function createItemElement(key, data, isSent, isPinned) {
   propertiesDiv.className = 'properties-value';
   const insideValueContainer = document.createElement('div');
   insideValueContainer.className = 'inside-value-container';
-  valueContainer.append(detailsToggle, propertiesDiv, insideValueContainer);
+  content.append(detailsToggle, propertiesDiv, insideValueContainer);
+  layout.append(content);
+  valueContainer.append(layout);
 
   let appliedFilter = null;
   let matchedRows = null;
@@ -949,28 +965,30 @@ function createItemElement(key, data, isSent, isPinned) {
     if (renderedRows !== projection) {
       const properties = data.propertiesKey || data.parsedValue?.properties || data.parsedValue?.traits;
       const rows = projection ?? (properties && typeof properties === 'object' ? Object.entries(properties) : null);
+      if (propertiesDiv.childElementCount) hidePropertyTooltip?.(propertiesDiv);
       propertiesDiv.replaceChildren();
       if (rows?.length) propertiesDiv.appendChild(createPropertiesTable(rows, projection !== null));
       renderedRows = projection;
     }
 
     if (!insideValueContainer.hidden && !jsonReady) {
+      const copyControls = document.createElement('div');
+      copyControls.className = 'json-copy-controls';
+      copyControls.append(createCopyButton(data.parsedValue ?? data.value ?? {}));
       const valueDiv = document.createElement('pre');
       valueDiv.className = 'value';
       try {
         if (data.parsedValue) valueDiv.appendChild(prettyPrintJson(data.parsedValue));
         else valueDiv.textContent = data.value || 'No value available';
       } catch { valueDiv.textContent = data.value || 'Error displaying value'; }
-      insideValueContainer.append(createCopyButton(data.parsedValue ?? data.value ?? {}), valueDiv);
+      insideValueContainer.append(copyControls, valueDiv);
       jsonReady = true;
     }
-    refreshCardScroll?.();
   }
 
   detailsToggle.addEventListener('click', () => {
     showFullEvent = !showFullEvent;
     renderDetails();
-    refreshCardScroll?.(valueContainer);
   });
   itemDiv.rsRenderDetails = renderDetails;
   itemDiv.rsFilterProperties = filter => {
@@ -987,6 +1005,7 @@ function createItemElement(key, data, isSent, isPinned) {
     matchedRows = appliedFilter ? propertyFilters.matchingRows(data.parsedValue?.properties, appliedFilter) : null;
     renderedRows = undefined;
     jsonReady = false;
+    hidePropertyTooltip?.(propertiesDiv);
     propertiesDiv.replaceChildren();
     insideValueContainer.replaceChildren();
     renderDetails();
@@ -1003,7 +1022,7 @@ function createItemElement(key, data, isSent, isPinned) {
     toggleIcon.setAttribute('aria-expanded', String(expanded));
     valueContainer.inert = !expanded;
     if (expanded) renderDetails();
-    refreshCardScroll?.(expanded ? valueContainer : undefined);
+    else hidePropertyTooltip?.(propertiesDiv);
   });
   return itemDiv;
 }
@@ -1038,7 +1057,7 @@ function addPropertyCopy(cell, key, value) {
 
 // ── Initialization ────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', function() {
-  refreshCardScroll = bindCardScrollbar(itemList, document.querySelector('.header'), document.getElementById('card-horizontal-scroll'));
+  hidePropertyTooltip = bindPropertyTooltip(itemList, document.getElementById('property-tooltip'));
   getCurrentTabId((tabId) => {
     if (!tabId) { rsWarn('[RS Panel] No valid tab ID'); return; }
 

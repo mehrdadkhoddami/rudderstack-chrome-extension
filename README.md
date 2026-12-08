@@ -5,7 +5,7 @@ A Chrome extension for inspecting **RudderStack analytics events** in real time.
 ## What's new in 2.1.0
 
 - **Find events faster.** Search suggests event names from the active tab. The advanced filter suggests property names, supports nested objects and arrays, and shows just the matching property rows when you expand an event.
-- **Inspect wide payloads.** The toolbar icon toggles the side panel, and a scrollbar at the bottom of the panel scrolls wide details in the expanded card in view. The developer contact is available in Settings.
+- **Inspect wide payloads.** JSON scrolls horizontally at the bottom of its own event card and wraps lines beyond 560 px. Property rows stay on one line, with the full key and value available on hover. The toolbar icon toggles the side panel, and the developer contact is available in Settings.
 - **Capture more reliably.** Page hooks start at document load and work alongside Chrome's network observer. Duplicate observations are combined, and the delivery badge follows the latest captured request attempt when the SDK retries a batch.
 - **Keep history while the panel is closed.** The background service worker stores events and pins per tab. Observed queue writes are attributed to the originating tab, even when other tabs share the same site's `localStorage`.
 - **Reduce work during bursts.** The extension groups queue updates and builds the properties table and JSON view on demand when you expand a card.
@@ -21,7 +21,7 @@ A Chrome extension for inspecting **RudderStack analytics events** in real time.
 
 ### Inspect events and delivery
 
-- Expand a card to review the properties table and syntax-highlighted JSON. Copy an individual property row or the full JSON payload.
+- Expand a card to review the properties table and syntax-highlighted JSON. Hover over a property row to see its complete key or nested path and full value. Copy an individual property row or the full JSON payload.
 - Pin an event to keep it at the top of the tab's list. **Clear** resets the current tab's history.
 - Each card shows its type and timestamp. **SENT** means the event was observed in a POST batch. **BATCH** identifies an event first captured through the network.
 - The HTTP badge shows the result of the latest captured attempt when available. Failed attempts are highlighted with the HTTP status or **ERR** when no response was received. Hover over the badge for details.
@@ -87,7 +87,7 @@ Open Settings with the gear icon in the side panel or from `chrome://extensions`
 | `queue-parser.js` / `queue-ownership.js` / `queue-updates.js` | Queue decoding, write attribution, and batched updates |
 | `sidepanel.html` / `sidepanel.js` | Side panel UI, event details, and tab switching |
 | `property-filter.js` / `search-suggestions.js` | Nested property matching and suggestions for the active tab |
-| `card-horizontal-scroll.js` | Synchronizes the bottom scrollbar with the active event card |
+| `property-tooltip.js` | Shows the full key and value when inspecting a property row |
 | `settings.html` / `settings.js` | Options page |
 | `style.css` / `settings-style.css` | Design system — tokens, dark mode, component styles |
 
