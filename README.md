@@ -1,72 +1,50 @@
 # RudderStack Tracker — Chrome Extension
 
-A Chrome extension for monitoring, capturing, and displaying **RudderStack analytics events** in real time. It intercepts network requests, reads queued events from **localStorage**, and presents them in the **side panel** with syntax-highlighted JSON, a properties table, and per-event copy controls.
+A Chrome extension for inspecting **RudderStack analytics events** in real time. Use the Chrome side panel to see events as they enter the `localStorage` queue, inspect their payloads, and check the outcome of the requests that send them.
 
----
+## What's new in 2.1.0
+
+- **Find events faster.** Search suggests event names from the active tab. The advanced filter suggests property names, supports nested objects and arrays, and shows just the matching property rows when you expand an event.
+- **Inspect wide payloads.** The toolbar icon toggles the side panel, and a scrollbar at the bottom of the panel scrolls wide details in the expanded card in view. The developer contact is available in Settings.
+- **Capture more reliably.** Page hooks start at document load and work alongside Chrome's network observer. Duplicate observations are combined, and the delivery badge follows the latest captured request attempt when the SDK retries a batch.
+- **Keep history while the panel is closed.** The background service worker stores events and pins per tab. Observed queue writes are attributed to the originating tab, even when other tabs share the same site's `localStorage`.
+- **Reduce work during bursts.** The extension groups queue updates and builds the properties table and JSON view on demand when you expand a card.
 
 ## Features
 
-### Event Capture
-- Intercepts **fetch**, **XMLHttpRequest**, and **sendBeacon** calls whose URL matches a configurable pattern (default: `/beacon/v1/batch`)
-- Handles both `fetch(url, { method, body })` and `fetch(new Request(...))` call styles
-- Uses **Chrome webRequest API** as a second capture path for readable JSON request bodies, including when a connected tab's page hook misses the request
-- Reads queued events directly from **localStorage** using configurable key patterns
-- Monitors localStorage in real time by patching `setItem` / `removeItem` / `clear` in page context
-- Captures all RudderStack spec types: `track`, `page`, `screen`, `identify`, `group`, `alias`
-- Supports multiple payload shapes: standard `{ batch: [...] }`, direct event arrays, SDK v3 `item.event` wrappers, and thin `{ event: {...} }` wrappers
+### Search and filter
 
-### Delivery Status
-- Each intercepted POST is tagged with an internal request id, and its HTTP response is matched back to the events it carried
-- **HTTP badge** on each event showing the response code (`200`, `400`, `500`, …)
-- Failed events get a red accent bar and a `ERR`/status badge; hover for the error detail
-- Network errors and aborted requests are reported as status `0`
-- The page's `sendBeacon` API reports whether Chrome accepted the payload for sending. The extension also shows the HTTP response when `webRequest` can observe it
+- Type in **Filter events…** to search event names, types, IDs (`messageId`, `userId`, `anonymousId`), and property or trait keys and values. Select an event-name suggestion for an exact match. Editing the search text returns to text matching.
+- Open **Advanced filter** with the funnel icon. Choose a property name suggested from the active tab or enter one manually, then apply **Exists**, **Equals**, or **Contains**. The filter looks in `properties`, including objects nested inside arrays. **Equals** matches scalar values as case-sensitive text, and **Contains** ignores case.
+- Expand a filtered event to see the matching rows and their paths, such as `items[0].sku`. Choose **Show full event** to see all properties and JSON. With the JSON viewer disabled, the button reads **Show all properties**.
+- Use the event-type chips to narrow the list by type or **Failed** to see unsuccessful deliveries. The chips show live counts.
 
-### Display
-- **Side panel** — click the toolbar icon to open or close it. The panel stays open across page navigations
-- Syntax-highlighted, collapsible JSON viewer per event
-- Flat **properties table** with key/value rows and per-row copy icons
-- A scrollbar at the bottom of the panel scrolls wide content in the expanded event card in view
-- **Type badge** (`track` / `identify` / …) colour-coded per event type
-- **SENT** badge on events confirmed to have been dispatched in a network batch
-- **BATCH** badge on events captured via network interception
-- Event timestamp shown in `HH:MM:SS` format
-- Slide-in animation with glow pulse for newly arrived events
-- Empty-state illustration when the list is clear
+### Inspect events and delivery
 
-### Filtering & Search
-- **Event name suggestions** — type in the search bar to see names from the current tab's captured events. Select a suggestion to filter by that exact name. Editing the search returns to text matching
-- **Advanced filter** — open the funnel button next to the search field and type a property name. Pick a suggestion from the current tab's captured events, including keys nested in objects and arrays, or enter the name manually. Use **Exists**, **Equals**, or **Contains** to match properties. Expanded cards show the matching rows, with **Show full event** available for the full details
-- **Scoped search** — the filter bar matches the event name, its type, the identity fields (`messageId`, `userId`, `anonymousId`) and the `properties` / `traits` subtree, so searching a property value (an order id, a SKU) finds the event. Envelope metadata is deliberately excluded — indexing `context`, `library`, `channel`, `integrations` and the page URL made common words match every row and stopped the name filter from narrowing anything
-- **Facet chips** below the toolbar filter by event type, with live counts; only types actually present are shown
-- **Failed** chip isolates events whose batch did not deliver successfully
-- **Pin** any event to keep it at the top of the list; pins persist per tab across panel reopens
+- Expand a card to review the properties table and syntax-highlighted JSON. Copy an individual property row or the full JSON payload.
+- Pin an event to keep it at the top of the tab's list. **Clear** resets the current tab's history.
+- Each card shows its type and timestamp. **SENT** means the event was observed in a POST batch. **BATCH** identifies an event first captured through the network.
+- The HTTP badge shows the result of the latest captured attempt when available. Failed attempts are highlighted with the HTTP status or **ERR** when no response was received. Hover over the badge for details.
 
-### Tab & Window Isolation
-- Each browser tab maintains its own independent event cache
-- **Event ownership.** localStorage is shared by every tab and window on an origin. The extension compares the queue before and after the document calls `setItem` and claims the newly added event IDs. It keys the saved claims by Chrome tab ID in `sessionStorage` so reloads can recover their own queue entries
-- The cross-document `storage` event is deliberately not used: by spec it fires only in documents *other* than the writer, so it delivers exactly the events that must not be attributed locally
-- The panel asks the content script for owned entries. If the script is unavailable and a direct scan succeeds, the row tooltip identifies its origin as unknown
-- Network batch events are always attributed to the correct tab via a verified `tabId`
-- Chrome creates **one side panel document per browser window**, but `chrome.tabs` events and `chrome.runtime` broadcasts are global. Each panel records its own `windowId` at startup and ignores tab activity and events belonging to any other window — so the same site open in two separate windows stays separated
-- A tab dragged between windows is handed over via `onAttached` / `onDetached`; the panel that lost it re-points at its own active tab
-- Persisted storage is cleaned up by the service worker on tab close — it is a single instance and sees every window, unlike the panels
+### Capture and history
 
-### Persistence
-- The service worker saves events, pins, and pending HTTP associations per tab in `chrome.storage.local`. Capture continues with the panel closed
-- Retention favors pinned events and keeps up to 200 rows per tab within a byte budget
+- Captures `track`, `page`, `screen`, `identify`, `group`, and `alias` events from matching `localStorage` keys and POST batches.
+- Observes `fetch` (including `Request` objects), `XMLHttpRequest`, and `sendBeacon` at document start. Chrome's `webRequest` API also observes readable JSON batches and their outcomes, including requests missed by the page hook.
+- For an observed `localStorage.setItem` write, the extension compares queue entries before and after the write to attribute newly added events to the tab that wrote them. Tab-specific ownership data in `sessionStorage` lets the same tab recover its queue entries after a reload.
+- History follows each tab when switching tabs or moving it between windows. The service worker stores events, pins, and pending delivery associations in `chrome.storage.local` and removes the saved history when the tab closes. Each tab retains up to 200 events within a storage budget, with priority given to pinned events.
 
 ### Settings
-Accessible via the ⚙ button in the side panel or from `chrome://extensions`:
+
+Open Settings with the gear icon in the side panel or from `chrome://extensions`.
 
 | Setting | Description |
 |---|---|
-| **Batch URL Pattern** | Substring matched against all POST request URLs. Supports path-only (`/beacon/v1/batch`) or full domain patterns. |
+| **Batch URL Pattern** | Match a substring of the POST URL. Use a path such as `/beacon/v1/batch`, a domain and path, or a built-in preset. |
 | **localStorage — rudder_* … *.batchQueue** | Toggle the built-in rule for the default RudderStack SDK key format. |
 | **localStorage — queue.*** | Toggle the built-in rule used by snappfood and similar setups. |
 | **Custom localStorage rules** | Add any number of `startsWith` + optional `endsWith` rules. |
 | **Show JSON Viewer** | Toggle the raw JSON section and Copy button below the properties table. |
-| **Enable Debug Logging** | Emit `console.log` output from background, content script, and interceptor. The flag is pushed into page context, so `interceptor.js` stays silent when it is off. |
+| **Enable Debug Logging** | Enable diagnostic logging in the service worker, content script, and page interceptor. |
 
 ---
 
@@ -100,15 +78,16 @@ Accessible via the ⚙ button in the side panel or from `chrome://extensions`:
 | File | Role |
 |---|---|
 | `manifest.json` | MV3 manifest — permissions, content scripts, side panel config |
-| `background.js` | Service worker — capture, request deduplication, and per-tab history |
-| `contentScript.js` | Injected into every page — coordinates interceptor, localStorage monitor, and port relay |
+| `background.js` | Service worker entry point for capture and history |
+| `network-worker.js` / `delivery-state.js` | Network capture, request deduplication, and delivery status by attempt |
+| `history-worker.js` / `event-state.js` | Per-tab event history, persistence, pins, and retention |
+| `contentScript.js` | Coordinates the page hooks and relays their events to the service worker |
 | `interceptor.js` | Injected into page context — patches `fetch`, `XHR`, `sendBeacon` |
 | `storage-monitor.js` | Injected into page context — patches `localStorage` write methods |
-| `sidepanel.js` | Side panel UI — history display, filtering, and tab switching |
-| `event-state.js` / `queue-parser.js` | Shared event state and queue decoding |
-| `delivery-state.js` | Page and browser request outcomes |
-| `sidepanel.html` | Side panel markup |
-| `sidepanel-init.js` | Side panel settings button |
+| `queue-parser.js` / `queue-ownership.js` / `queue-updates.js` | Queue decoding, write attribution, and batched updates |
+| `sidepanel.html` / `sidepanel.js` | Side panel UI, event details, and tab switching |
+| `property-filter.js` / `search-suggestions.js` | Nested property matching and suggestions for the active tab |
+| `card-horizontal-scroll.js` | Synchronizes the bottom scrollbar with the active event card |
 | `settings.html` / `settings.js` | Options page |
 | `style.css` / `settings-style.css` | Design system — tokens, dark mode, component styles |
 
@@ -118,28 +97,25 @@ Accessible via the ⚙ button in the side panel or from `chrome://extensions`:
 
 Requires Chrome 116 or later.
 
-1. Clone this repository:
+1. Clone the repository.
    ```bash
    git clone https://github.com/mehrdadkhoddami/rudderstack-chrome-extension
    ```
 2. Open Chrome and navigate to `chrome://extensions/`.
 3. Enable **Developer mode** (toggle in the top-right corner).
 4. Click **Load unpacked** and select the cloned folder.
-5. Click the extension icon in the toolbar — the side panel opens automatically.
+5. Reload the page you want to monitor, then click the extension's toolbar icon to open the side panel.
+
+To update an existing unpacked installation, pull the latest changes with `git pull --ff-only`, click **Reload** for the extension in `chrome://extensions`, and reload the pages you want to monitor.
 
 ---
 
 ## Usage
 
-1. Open any page that uses the RudderStack SDK.
-2. Click the **RS·Tracker** toolbar icon to open the side panel.
-3. Interact with the page — events appear in real time as they are queued or dispatched.
-4. Click any event row to expand the **properties table** and **JSON viewer**.
-5. Use the **filter bar** to search by event name, type, IDs, properties, or traits.
-6. Use the **facet chips** to narrow to one event type, or to show only failed deliveries.
-7. Click the **pin** icon on a row to keep that event at the top while you keep testing.
-8. Click **Clear** to wipe the list for the current tab.
-9. Open **Settings** (⚙) to adjust the URL pattern or localStorage key rules.
+1. Open a page that uses the RudderStack SDK and open the tracker from the Chrome toolbar.
+2. Trigger the action you want to verify. Find the event by name or search for a property value such as an order ID.
+3. Expand the event to inspect and copy its data. To check a nested value, open **Advanced filter**, enter a property name such as `sku`, and apply **Equals** with the expected value.
+4. Check the HTTP badge once the SDK sends the batch. Use **Failed** to find unsuccessful deliveries in the tab's history.
 
 ---
 
@@ -147,17 +123,17 @@ Requires Chrome 116 or later.
 
 | Format | Example source |
 |---|---|
-| `{ batch: [ ...events ] }` | Standard RudderStack SDK |
-| `[ ...events ]` (bare array, first element has `messageId`) | Partner / custom setups |
-| `{ item: { event: {...} }, attemptNumber }` | SDK v3 batchQueue wrapper |
-| `{ event: {...} }` | Thin event wrapper |
-| Direct event object `{ messageId, type, ... }` | `queue.*` keys |
+| `{ batch: [ ...events ] }` | Standard network batch |
+| `[ ...events ]` (bare array, first event has `messageId`) | Custom network batch |
+| `{ item: { event: {...} }, attemptNumber }` | SDK v3 queue entry |
+| `{ event: {...} }` | Wrapped queue entry |
+| Direct event object `{ messageId, type, ... }` | Queue entry, including under `queue.*` keys |
 
 ---
 
 ## Known Limitations
 
-- **Events queued before capture started.** Queue ownership requires observing the write. Reload the page after installing or reloading the extension to capture future writes from the start of the document.
+- **Events queued before capture started.** Queue ownership requires observing the write. If the content script is unavailable and the panel can scan `localStorage` directly, it marks the origin of those events as unknown.
 - **`FormData` bodies.** `sendBeacon` and `fetch` calls that send `FormData` cannot be read by the interceptor.
 - **Delivery status depends on visibility.** When only the page hook sees an accepted beacon, the HTTP status stays unknown. The displayed HTTP code describes the ingestion request.
 - **localStorage-only events have no status** until the SDK actually flushes them in a batch.
